@@ -456,7 +456,7 @@ Account registerOkxAccount(Vault& vault, const QString& region, const QString& m
 
 struct OkxSession {
     QTemporaryDir dir;
-    Vault vault{dir.filePath("okx-history")};
+    Vault vault{dir.filePath("profile/okx-history")};
     Account globalFutures, globalSpot, usSpot, eeaSpot, usFutures, eeaFutures;
 
     bool open() {
@@ -1237,7 +1237,7 @@ class ReportHistoryTest : public QObject {
         // A statement may name the deposit of that day meanwhile. Whether it is right shows only the transfer.
         for (const bool stated : {false, true}) {
             QTemporaryDir dir;
-            Vault v(dir.filePath("processing"));
+            Vault v(dir.filePath("profile/processing"));
             QVERIFY(v.create(password));
             Store store(v);
             QVERIFY(store.load());
@@ -1328,7 +1328,7 @@ class ReportHistoryTest : public QObject {
     void aTransferListedAfterTheCorrectionReachesItsDay() {
         // The day is settled at noon. Later its history lists a deposit, when nothing else would look at that day.
         QTemporaryDir dir;
-        Vault v(dir.filePath("listed-late"));
+        Vault v(dir.filePath("profile/listed-late"));
         QVERIFY(v.create(password));
         PortfolioController::Factories wires;
         wires.prices = [] { return static_cast<TradingTransport*>(nullptr); };
@@ -1953,7 +1953,7 @@ class ReportHistoryTest : public QObject {
     }
     void onlyTheMissingTransfersAreExplained() {
         QTemporaryDir dir;
-        Vault v(dir.filePath("explained"));
+        Vault v(dir.filePath("profile/explained"));
         QVERIFY(v.create(password));
         Store store(v);
         QVERIFY(store.load());
@@ -2043,7 +2043,7 @@ class ReportHistoryTest : public QObject {
 
         // The user confirms something by hand and asks again before the history has arrived.
         QTemporaryDir dir;
-        Vault v(dir.filePath("reopened"));
+        Vault v(dir.filePath("profile/reopened"));
         QVERIFY(v.create(password));
         Store store(v);
         QVERIFY(store.load());
@@ -2100,7 +2100,7 @@ class ReportHistoryTest : public QObject {
         // Either the opening is unknown, or the user asked for a date before the first automatic one.
         for (const bool byHand : {false, true}) {
             QTemporaryDir dir;
-            Vault v(dir.filePath("awaited"));
+            Vault v(dir.filePath("profile/awaited"));
             QVERIFY(v.create(password));
             Store store(v);
             QVERIFY(store.load());
@@ -3703,7 +3703,7 @@ class ReportHistoryTest : public QObject {
     }
     void readerStopsForLockCooldownAndAuth() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic"));
+        Vault vault(dir.filePath("profile/synthetic"));
         const auto account = registered(vault);
         QVERIFY(!account.binding.isEmpty());
         FakeHistory network;
@@ -3750,7 +3750,7 @@ class ReportHistoryTest : public QObject {
     }
     void postingsBelongToTheDayOfTheirFill() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("postings"));
+        Vault vault(dir.filePath("profile/postings"));
         const auto account = registered(vault);
         QVERIFY(!account.binding.isEmpty());
         const auto end = start + dayMs;
@@ -3826,7 +3826,7 @@ class ReportHistoryTest : public QObject {
     }
     void theExchangeClockDecidesWhatCanBeAsked() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("server-clock"));
+        Vault vault(dir.filePath("profile/server-clock"));
         const auto account = registered(vault);
         QVERIFY(!account.binding.isEmpty());
         const auto end = start + dayMs;
@@ -3865,7 +3865,7 @@ class ReportHistoryTest : public QObject {
     }
     void clockJumpWhileLoadingDoesNotAdvanceTheCursor() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("clock"));
+        Vault vault(dir.filePath("profile/clock"));
         QVERIFY(vault.create(password));
         Store store(vault);
         QVERIFY(store.load());
@@ -3896,7 +3896,7 @@ class ReportHistoryTest : public QObject {
     }
     void midnightAndNoonUseLatestJournalAndDoNotDoubleRun() {
         QTemporaryDir dir;
-        Vault v(dir.filePath("calendar"));
+        Vault v(dir.filePath("profile/calendar"));
         auto account = registered(v);
         QVERIFY(!account.binding.isEmpty());
         Store store(v);
@@ -3965,7 +3965,7 @@ class ReportHistoryTest : public QObject {
     }
     void unfinishedDaysAreReadAgainAndThenAccepted() {
         QTemporaryDir dir;
-        Vault v(dir.filePath("again"));
+        Vault v(dir.filePath("profile/again"));
         QVERIFY(v.create(password));
         Store store(v);
         QVERIFY(store.load());
@@ -4039,7 +4039,7 @@ class ReportHistoryTest : public QObject {
     }
     void aFailingDateDoesNotHoldBackLaterOnes() {
         QTemporaryDir dir;
-        Vault v(dir.filePath("failing"));
+        Vault v(dir.filePath("profile/failing"));
         const auto account = registered(v);
         QVERIFY(!account.binding.isEmpty());
         Store store(v);

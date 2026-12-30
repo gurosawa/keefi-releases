@@ -272,8 +272,9 @@ class ReportAiTest : public QObject {
             "BTCUSDT_260327(분기물) 매매를 정리해 줘", "미니F 202701(만기 1/14) 매매를 복기해 줘",
             // Signs a phone puts into a text.
             "🧑\u200d💻 이번 주 매매를 복기해 줘", "（이번 주） 1,000,000원 이상 손실 거래를 분석해 줘"};
+        int number = 0;
         for (const auto& request : requests)
-            QTest::newRow(qPrintable(request.left(24))) << request;
+            QTest::addRow("request-%d", ++number) << request;
     }
     void ordinaryRequestsAreCopied() {
         QFETCH(QString, request);
@@ -527,7 +528,7 @@ class ReportAiTest : public QObject {
     }
     void optInLocalCopyEncryptedDraftAndLock() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -639,7 +640,7 @@ class ReportAiTest : public QObject {
     }
     void exportConsentRejectsStaleChoosersAndLockPreservesClipboard() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);

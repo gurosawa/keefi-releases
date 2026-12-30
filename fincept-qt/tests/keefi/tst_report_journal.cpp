@@ -6,6 +6,9 @@
 #include "keefi/ReportProjection.h"
 #include "keefi/ReportStore.h"
 #include "keefi/Vault.h"
+#ifdef Q_OS_WIN
+#    include "keefi/WindowsPrivateStorage.h"
+#endif
 
 #include <QFile>
 #include <QJsonArray>
@@ -113,7 +116,7 @@ class ReportJournalTest : public QObject {
     }
     void encryptedRoundTripAndNoOverwrite() {
         QTemporaryDir dir;
-        Vault v(dir.filePath("credentials.keefi-vault"));
+        Vault v(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(v.create(password));
         Store store(v);
         QString error;
@@ -171,7 +174,7 @@ class ReportJournalTest : public QObject {
     void vaultBackupAndSameProfileJournalReopenTogether() {
         QTemporaryDir original, restored;
         QVERIFY(original.isValid() && restored.isValid());
-        Vault source(original.filePath("credentials.keefi-vault"));
+        Vault source(original.filePath("profile/credentials.keefi-vault"));
         QVERIFY(source.create(password));
         Store journal(source);
         QVERIFY(journal.load());
@@ -187,7 +190,7 @@ class ReportJournalTest : public QObject {
         const auto reportBytes = read(journal.path());
         QVERIFY(!vaultBytes.isEmpty() && reportBytes.startsWith("KEEFIRPT"));
 
-        Vault destination(restored.filePath("credentials.keefi-vault"));
+        Vault destination(restored.filePath("profile/credentials.keefi-vault"));
         QString reason;
         QVERIFY2(destination.restoreBackup(source.filePath(), password, &reason), qPrintable(reason));
         Store copy(destination);
@@ -197,6 +200,10 @@ class ReportJournalTest : public QObject {
         // A vault-only backup carries the ledger key. The report itself is
         // restored separately from the same closed profile.
         QVERIFY(QFile::copy(journal.path(), copy.path()));
+#ifdef Q_OS_WIN
+        // This newly restored test file must have the same owner as a production save.
+        QVERIFY2(privateWindowsPath(copy.path(), true, &reason), qPrintable(reason));
+#endif
         QVERIFY(destination.unlock(password));
         QVERIFY2(copy.load(&reason), qPrintable(reason));
         QVERIFY(copy.journal() == data);
@@ -208,8 +215,8 @@ class ReportJournalTest : public QObject {
 
     void passwordChangesKeepTheReportAndAnotherVaultCannotReadIt() {
         QTemporaryDir first, second;
-        Vault owner(first.filePath("credentials.keefi-vault"));
-        Vault other(second.filePath("credentials.keefi-vault"));
+        Vault owner(first.filePath("profile/credentials.keefi-vault"));
+        Vault other(second.filePath("profile/credentials.keefi-vault"));
         QVERIFY(owner.create(password));
         QVERIFY(other.create(password));
         Store source(owner), destination(other);
@@ -248,7 +255,7 @@ class ReportJournalTest : public QObject {
     void largeJournalsNeedOnlyTheirKeyInLockedMemory() {
 #ifdef Q_OS_UNIX
         QTemporaryDir dir;
-        Vault vault(dir.filePath("credentials.keefi-vault"));
+        Vault vault(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(vault.create(password));
         Store store(vault);
         QVERIFY(store.load());
@@ -285,7 +292,7 @@ class ReportJournalTest : public QObject {
     }
     void aFailedSaveKeepsTheRecordAndAForeignChangeIsReadAgain() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("credentials.keefi-vault"));
+        Vault vault(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(vault.create(password));
         Store store(vault);
         QVERIFY(store.load());
@@ -298,9 +305,9 @@ class ReportJournalTest : public QObject {
         const auto kept = read(store.path());
         book.reviews[key].memo = "second";
 #ifdef Q_OS_UNIX
-        QVERIFY(QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(dir.filePath("profile"), QFile::ReadOwner | QFile::ExeOwner));
         const bool saved = store.commit(book, store.generation(), &error);
-        QVERIFY(QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(QFile::setPermissions(dir.filePath("profile"), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(!saved);
         QVERIFY(!error.isEmpty());
         QVERIFY(vault.isUnlocked() && store.isOpen());

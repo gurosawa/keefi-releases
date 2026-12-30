@@ -54,7 +54,7 @@ class LiveSocket final : public PublicTickerSocket {
 // A computer that was started a few seconds before its midnight.
 struct Night {
     QTemporaryDir dir;
-    Vault vault{dir.filePath("synthetic-night")};
+    Vault vault{dir.filePath("profile/synthetic-night")};
     AccountTransport wire, second;
     QElapsedTimer age;
     qint64 midnight = 0, shift = 0, passed = 0; // Its clock was set by `shift`. Later, `passed` went by.
@@ -86,7 +86,7 @@ class DayCloseTests final : public QObject {
   private slots:
     void balancesAreReadOnBothSidesOfMidnight() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-midnight-vault"));
+        Vault vault(dir.filePath("profile/synthetic-midnight-vault"));
         QVERIFY(vault.create(Password));
         QVERIFY(vault.addAccount(binance("Synthetic midnight"),
                                  {{"api_key", "SyntheticNightKey123"}, {"secret", "SyntheticNightSecret123"}},
@@ -155,7 +155,7 @@ class DayCloseTests final : public QObject {
     }
     void futuresAreReadOnceMoreRightBeforeMidnight() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-midnight-futures"));
+        Vault vault(dir.filePath("profile/synthetic-midnight-futures"));
         QVERIFY(vault.create(Password));
         auto account = keefi::test::usdmAccount();
         account.id.clear();
@@ -189,7 +189,7 @@ class DayCloseTests final : public QObject {
     }
     void aReadThatHasJustEndedIsRepeatedBeforeMidnight() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-midnight-pause"));
+        Vault vault(dir.filePath("profile/synthetic-midnight-pause"));
         QVERIFY(vault.create(Password));
         auto account = keefi::test::usdmAccount();
         account.id.clear();
@@ -232,7 +232,7 @@ class DayCloseTests final : public QObject {
     }
     void aFuturesBalanceReadAcrossMidnightIsNoEvidence() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-midnight-halves"));
+        Vault vault(dir.filePath("profile/synthetic-midnight-halves"));
         QVERIFY(vault.create(Password));
         auto account = keefi::test::usdmAccount();
         account.id.clear();
@@ -275,7 +275,7 @@ class DayCloseTests final : public QObject {
         // are older than what the stream has brought since on the other one.
         struct Screen {
             QTemporaryDir dir;
-            Vault vault{dir.filePath("synthetic-midnight-price")};
+            Vault vault{dir.filePath("profile/synthetic-midnight-price")};
             AccountTransport wire;
             PublicPriceTransport* prices = new PublicPriceTransport;
             std::unique_ptr<PortfolioController> portfolio;
@@ -382,7 +382,7 @@ class DayCloseTests final : public QObject {
             std::unique_ptr<PublicQuoteStream> stream;
             PublicMarketCatalog catalog{&rest};
             QTemporaryDir dir;
-            Vault vault{dir.filePath("synthetic-live-price")};
+            Vault vault{dir.filePath("profile/synthetic-live-price")};
             AccountTransport wire;
             std::unique_ptr<PortfolioController> portfolio;
             qint64 tick(const char* price) {
@@ -650,7 +650,7 @@ class DayCloseTests final : public QObject {
     }
     void halfOfAFuturesBalanceIsNoBalance() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-half"));
+        Vault vault(dir.filePath("profile/synthetic-half"));
         QVERIFY(vault.create(Password));
         auto account = keefi::test::usdmAccount();
         account.id.clear();
@@ -696,7 +696,7 @@ class DayCloseTests final : public QObject {
     }
     void transfersAreReadAgainOnceTheFinishedDayIsListed() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("synthetic-midnight-flows"));
+        Vault vault(dir.filePath("profile/synthetic-midnight-flows"));
         QVERIFY(vault.create(Password));
         QVERIFY(vault.addAccount(binance("Synthetic midnight flows"),
                                  {{"api_key", "SyntheticFlowKey1234"}, {"secret", "SyntheticFlowSecret1234"}},

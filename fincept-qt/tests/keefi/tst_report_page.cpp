@@ -82,7 +82,7 @@ class ReportPageTest final : public QObject {
   private slots:
     void reportIsPartOfTheWorkbenchAndUsesTheVaultGate() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         AccountModel accounts(&vault);
         PortfolioController::Factories f;
         f.prices = [] { return static_cast<TradingTransport*>(nullptr); };
@@ -110,7 +110,7 @@ class ReportPageTest final : public QObject {
 
     void manualEditRoundTripAndLockPurge() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -205,7 +205,7 @@ class ReportPageTest final : public QObject {
 
     void aTradeRecordedLaterNeedsNoInventedTime() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -271,7 +271,7 @@ class ReportPageTest final : public QObject {
 
     void changesWhileHiddenAppearOnReturnAndAreClearedEvenWhenNotVisible() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -310,7 +310,7 @@ class ReportPageTest final : public QObject {
     void editedCsvSurvivesMidnightLockNoonAndReimport() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        Vault vault(dir.filePath("credentials.keefi-vault"));
+        Vault vault(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(vault.create(password));
         const QDate day(2026, 12, 26);
         const auto fileName = QStringLiteral("previous-book.csv");
@@ -467,7 +467,7 @@ class ReportPageTest final : public QObject {
 
     void wholePortfolioListsItsMarketsOnceAndExcludesPersonalTrades() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("fake-portfolio"));
+        Vault vault(dir.filePath("profile/fake-portfolio"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -579,7 +579,7 @@ class ReportPageTest final : public QObject {
 
     void unreadableLedgerDoesNotMarkALocalRefreshSuccessful() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("credentials.keefi-vault"));
+        Vault vault(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(vault.create(password));
         PortfolioController portfolio(vault);
         auto* ledger = portfolio.historyLedger();
@@ -618,7 +618,7 @@ class ReportPageTest final : public QObject {
     }
     void virtualTablesKeepTheLastRowAndClearItOnLock() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -682,7 +682,7 @@ class ReportPageTest final : public QObject {
     }
     void relinkRequiresReviewOfTheSpecificTradeAndRejectsAnOutdatedSelection() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -739,7 +739,7 @@ class ReportPageTest final : public QObject {
     }
     void aDailyNoteLeavesRoomForTheStatementOfThatDay() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -802,7 +802,7 @@ class ReportPageTest final : public QObject {
     }
     void aNoteIsNotSavedToATradeThatWasRegroupedMeanwhile() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -864,7 +864,7 @@ class ReportPageTest final : public QObject {
     }
     void onlyOwnRecordsCanBeDeletedAndOnlyAfterConfirmation() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1045,7 +1045,7 @@ class ReportPageTest final : public QObject {
     }
     void aNoteWithoutItsTradeStaysUntilItIsDeletedItself() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1134,7 +1134,7 @@ class ReportPageTest final : public QObject {
     }
     void aRenamedAccountKeepsItsReportAndOffersEveryCurrency() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         AccountRecord registration;
         registration.provider = "okx";
@@ -1196,7 +1196,7 @@ class ReportPageTest final : public QObject {
     }
     void aCloseReadAroundMidnightShowsItsReadTimes() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1249,7 +1249,7 @@ class ReportPageTest final : public QObject {
     }
     void extraSymbolsAreLocalPerScopeAndClearedOnLock() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1278,7 +1278,7 @@ class ReportPageTest final : public QObject {
     }
     void monthlyWeeklyAndHourBandStaySeparate() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1358,7 +1358,7 @@ class ReportPageTest final : public QObject {
     }
     void widePdfKeepsTheLastColumnAndNeverIncludesAnUnselectedAlias() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1417,7 +1417,7 @@ class ReportPageTest final : public QObject {
     }
     void importOpensItsActualDestinationWhenAnAccountStatementSharesTheDate() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1496,7 +1496,7 @@ class ReportPageTest final : public QObject {
     }
     void largeImportCanBeRemappedCancelledOrLockedBetweenBatches() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1638,7 +1638,7 @@ class ReportPageTest final : public QObject {
     }
     void theImportNamesTheChosenTableAndTheZonesOfItsColumns() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1717,7 +1717,7 @@ class ReportPageTest final : public QObject {
     }
     void theExportNamesBlankedDaysAndOtherZones() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         Store store(vault);
         QVERIFY(store.load());
@@ -1803,7 +1803,7 @@ class ReportPageTest final : public QObject {
     }
     void previewConfirmationAndShareExclusions() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1905,7 +1905,7 @@ class ReportPageTest final : public QObject {
 
     void aResultCorrectedByHandIsExportedAsWritten() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("vault"));
+        Vault vault(dir.filePath("profile/vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);
@@ -1950,7 +1950,7 @@ class ReportPageTest final : public QObject {
 
     void exchangeWritesOnlyTheOptionsConfirmedForThatChooser() {
         QTemporaryDir dir;
-        Vault vault(dir.filePath("fake-export-options"));
+        Vault vault(dir.filePath("profile/fake-export-options"));
         QVERIFY(vault.create(password));
         Store store(vault);
         QVERIFY(store.load());
@@ -2173,7 +2173,7 @@ class ReportPageTest final : public QObject {
             flush();
         };
 
-        Vault vault(dir.filePath("credentials.keefi-vault"));
+        Vault vault(dir.filePath("profile/credentials.keefi-vault"));
         QVERIFY(vault.create(password));
         ReportPage page(vault, nullptr);
         page.setSecurityReady(true);

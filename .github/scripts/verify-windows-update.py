@@ -1,4 +1,4 @@
-"""Exercise the installed Windows updater against a disposable 111 application and encrypted profile."""
+"""Exercise the released 112 Windows updater with a disposable encrypted profile."""
 import ctypes
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -11,9 +11,9 @@ import tempfile
 import time
 import zipfile
 
-BASE = "KEEFI-0.18.0-111-windows-x64.zip"
-BASE_SHA = "0afc6313fa46c7e2821e94a083ade861f3da045b4c15e776f84cdaa3c76155c9"
-BASE_URL = "https://github.com/gurosawa/keefi-releases/releases/download/v0.18.0-rc.111/" + BASE
+BASE = "KEEFI-0.18.1-112-windows-x64.zip"
+BASE_SHA = "6a00b3bbb50133a0aa8adcb7d642971ce57ec6f6eab932363310dce10b7108d4"
+BASE_URL = "https://github.com/gurosawa/keefi-releases/releases/download/v0.18.1-rc.112/" + BASE
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
 user = ctypes.WinDLL("user32", use_last_error=True)
 kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE,wintypes.DWORD)
@@ -118,7 +118,15 @@ def await_window(exe, wanted_pid=None, exclude=0):
     while time.monotonic()<end:
         item=window(exe,wanted_pid,exclude)
         if item:
-            if exe is not None: require_ready_main(item)
+            if exe is not None:
+                require_ready_main(item)
+                # A visible, responsive window can precede the first public
+                # quote request. Let its initial 10 s deadline pass before
+                # handing off to the real updater, then check the same GUI.
+                time.sleep(12)
+                if window(exe,item[2]) != item:
+                    raise RuntimeError(f"Fixture main window changed during startup (PID {item[2]})")
+                require_ready_main(item)
             return item
         time.sleep(.12)
     windows=fixture_windows(wanted_pid) if wanted_pid else []
@@ -131,18 +139,28 @@ def stop_window(info):
     if not handle:
         raise RuntimeError(f"Cannot open fixture app process {pid}")
     try:
-        # The fixture sets backgroundEnabled=false in the 111/112 profile.
+        # The fixture sets backgroundEnabled=false in the synthetic profile.
         # The main window now runs its real bounded save/lock/quit on close.
         actual=wintypes.DWORD()
         user.GetWindowThreadProcessId(hwnd,ctypes.byref(actual))
         if actual.value!=pid or not user.PostMessageW(hwnd,0x0010,0,0):
             raise RuntimeError(f"Cannot close the fixture main window for process {pid}")
-        if kernel.WaitForSingleObject(handle,30000)!=0:
+        started=time.monotonic()
+        state=kernel.WaitForSingleObject(handle,30000)
+        if state==0x102:  # WAIT_TIMEOUT
+            windows=fixture_windows(pid)
+            print(f"Fixture still closing after 30s (PID {pid}, windows={windows!r})",flush=True)
+            # Only allow more time for worker teardown once the GUI is gone.
+            # Remain within the production installer's 60 s parent timeout.
+            if not any(w["visible"] or w["hwnd"]==hwnd for w in windows):
+                state=kernel.WaitForSingleObject(handle,25000)
+        if state!=0:
             raise RuntimeError(f"Fixture main window did not exit normally (PID {pid}, "
                                f"windows={fixture_windows(pid)!r})")
         code=wintypes.DWORD()
         if not kernel.GetExitCodeProcess(handle,ctypes.byref(code)) or code.value!=0:
             raise RuntimeError(f"Fixture main window exited with code {code.value} (PID {pid})")
+        print(f"Fixture exited normally after {time.monotonic()-started:.1f}s (PID {pid})",flush=True)
     finally:
         kernel.CloseHandle(handle)
 
@@ -220,19 +238,13 @@ def verify(work, archive, data, *, inject_failures=True):
         assert digest(base)==BASE_SHA
         with zipfile.ZipFile(base) as previous: previous.extractall(temp/"old")
         with zipfile.ZipFile(archive) as candidate:
-            helper=temp/"KEEFIUpdate.exe"
-            helper.write_bytes(candidate.read("KEEFI/KEEFIUpdate.exe"))
             new_exe_hash=hashlib.sha256(candidate.read("KEEFI/KEEFI.exe")).hexdigest()
         app=temp/"old"/"KEEFI"; exe=app/"KEEFI.exe"
         old_exe_hash=digest(exe)
         assert new_exe_hash!=old_exe_hash
-        # This first updater release has to be installed manually. Supply only
-        # the new bootstrap helper/inventory beside the genuine 111 executable.
-        # No broker/profile/test executable is copied into the candidate ZIP.
-        shutil.copy2(helper,app/helper.name)
-        inventory=app/"keefi-package-files.txt"
-        names=sorted([p.relative_to(app).as_posix() for p in app.rglob("*") if p.is_file()]+[inventory.name])
-        inventory.write_text("\n".join(names)+"\n",encoding="ascii")
+        # 112 is the first release with the updater. Use its own installed
+        # helper and file inventory, without copying anything from 113.
+        assert (app/"KEEFIUpdate.exe").is_file() and (app/"keefi-package-files.txt").is_file()
         sentinel=app/"tester note.txt"; sentinel.write_bytes(b"portable-user-file")
         sdk=work/"sdk"
         test_env={**os.environ,"PATH":os.pathsep.join(map(str,(sdk/"bin",sdk/"Tools/mingw1310_64/bin",os.environ["PATH"])))}
@@ -253,7 +265,7 @@ def verify(work, archive, data, *, inject_failures=True):
                 tampered=temp/"tampered.zip"
                 shutil.copy2(archive,tampered)
                 with tampered.open("ab") as f: f.write(b"tamper")
-                print("Checking tampered archive against a running 111 application",flush=True)
+                print("Checking tampered archive against a running 112 application",flush=True)
                 helper_process(driver,test_env,old,exe,tampered,data["sha256"],data["version"],data["build"],profile,"tamper")
                 assert digest(exe)==old_exe_hash and before==(digest(vault),digest(marker))
                 # Refuse to overwrite a busy existing package component after some
@@ -297,7 +309,7 @@ def verify(work, archive, data, *, inject_failures=True):
                 try: stop_window(leftover)
                 except RuntimeError as issue: print(f"App cleanup: {issue}",flush=True)
             raise
-    result={"from":"0.18.0 (111) with test bootstrap","to":data["version"],"build":data["build"],
+    result={"from":"0.18.1 (112)","to":data["version"],"build":data["build"],
             "updated_executable_relaunched":True,"old_and_updated_apps_exited_normally":True,
             "same_profile_argument":True,"same_vault_and_marker_sha256":True,"retained_unmanaged_file":True,
             "password_and_credentials_verified":["kiwoom","toss"]}

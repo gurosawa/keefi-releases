@@ -1,5 +1,6 @@
 #include "ChartInstrumentPanelTestSupport.h"
 #include "keefi/SegmentedControlStyle.h"
+#include "keefi/ActionControls.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/MovementColorPolicy.h"
@@ -7,6 +8,7 @@
 #include "keefi/ChartWorkspace.h"
 #include "keefi/ChartStudyPreferences.h"
 #include "keefi/MarketCandles.h"
+#include "keefi/MarketCompareSource.h"
 #include "keefi/WatchlistWorkspaceList.h"
 #include <QTabWidget>
 #include <QTreeWidget>
@@ -29,12 +31,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLabel>
 #include <QPushButton>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyleOptionComboBox>
+#include <QStyleOptionButton>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -45,18 +49,19 @@ using namespace keefi;
 class SyntheticThemeTransport final : public TradingTransport {
   public:
     int requests=0;
+    QString up="KRW-SYNUP",down="KRW-SYNDOWN";
     void send(quint64 token,const RequestSpec& request) override {
         ++requests; QVERIFY(!request.authenticated); QVERIFY(request.headers.isEmpty());
         HttpResult result; result.status=200; QJsonArray rows;
         if(request.operation==Operation::Markets) {
-            rows={QJsonObject{{"market","KRW-SYNUP"},{"korean_name","합성 상승"},{"english_name","Synthetic Up"}},
-                  QJsonObject{{"market","KRW-SYNDOWN"},{"korean_name","합성 하락"},{"english_name","Synthetic Down"}}};
+            rows={QJsonObject{{"market",up},{"korean_name","합성 상승"},{"english_name","Synthetic Up"}},
+                  QJsonObject{{"market",down},{"korean_name","합성 하락"},{"english_name","Synthetic Down"}}};
         } else {
             QCOMPARE(request.operation,Operation::Quote);
             const auto timestamp=QString::number(QDateTime::currentMSecsSinceEpoch()-100);
-            rows={QJsonObject{{"market","KRW-SYNUP"},{"trade_price","12345"},{"prev_closing_price","12000"},
+            rows={QJsonObject{{"market",up},{"trade_price","12345"},{"prev_closing_price","12000"},
                              {"signed_change_rate","0.02875"},{"timestamp",timestamp},{"acc_trade_price_24h","1000000"}},
-                  QJsonObject{{"market","KRW-SYNDOWN"},{"trade_price","8765"},{"prev_closing_price","9000"},
+                  QJsonObject{{"market",down},{"trade_price","8765"},{"prev_closing_price","9000"},
                              {"signed_change_rate","-0.02611"},{"timestamp",timestamp},{"acc_trade_price_24h","900000"}}};
         }
         result.body=QJsonDocument(rows).toJson(QJsonDocument::Compact);
@@ -69,6 +74,95 @@ class ThemeTest final : public QObject {
     Q_OBJECT
     QTemporaryDir temporary_;
   private slots:
+    void highContrastPreservesThemeAndActionSemantics() {
+        QSettings settings(temporary_.filePath("accessible.ini"), QSettings::IniFormat);
+        auto* theme = KeefiTheme::instance();
+        theme->setSettings(&settings);
+        QPushButton button("실행");
+        applyCompactButton(&button);
+        setActionRole(&button, ActionRole::Primary);
+        button.show();
+        for (auto mode : {ThemeMode::Light, ThemeMode::Dark}) {
+            theme->setMode(mode);
+            theme->setHighContrast(true);
+            const auto& c = themeColors();
+            QCOMPARE(theme->mode(), mode);
+            for (const auto& bg : {c.bg, c.surface}) {
+                QVERIFY(KeefiTheme::contrast(c.field, bg) >= 3.0);
+                QVERIFY(KeefiTheme::contrast(c.text3, bg) >= 7.0);
+                QVERIFY(KeefiTheme::contrast(c.danger, bg) >= 4.5);
+                QVERIFY(KeefiTheme::contrast(c.accent, bg) >= 3.0);
+            }
+            QVERIFY(KeefiTheme::contrast(QColor(themeStyle("${primaryFocus}")), c.text) >= 3.0);
+            QCOMPARE(button.focusPolicy(), Qt::StrongFocus);
+            QVERIFY(!button.styleSheet().contains("${"));
+            setActionProgress(&button, true, "실행", "처리 중…");
+            QVERIFY(!button.isEnabled() && button.property("busy").toBool());
+            QCOMPARE(button.text(), QStringLiteral("처리 중…"));
+            setActionProgress(&button, false, "실행", "처리 중…");
+            QVERIFY(!button.isEnabled()); // Only the owner can grant permission to retry.
+            button.setEnabled(true);
+            setActionRole(&button, ActionRole::Destructive);
+            QVERIFY(!button.property("primary").toBool());
+            QVERIFY(button.property("danger").toBool());
+            theme->setSettings(&settings);
+            QVERIFY(theme->highContrast());
+            theme->setHighContrast(false);
+            QCOMPARE(theme->mode(), mode);
+        }
+        theme->setSettings(nullptr);
+    }
+    void destructiveButtonsShowKeyboardFocus_data() {
+        QTest::addColumn<bool>("dark");
+        QTest::addColumn<bool>("role"); // The shared role, or the older tone property.
+        for (const bool dark : {false, true})
+            for (const bool role : {true, false})
+                QTest::newRow(qPrintable(QString("%1-%2").arg(dark ? "dark" : "light", role ? "role" : "tone"))) << dark << role;
+    }
+    void destructiveButtonsShowKeyboardFocus() {
+        QFETCH(bool, dark);
+        QFETCH(bool, role);
+        KeefiTheme::instance()->setMode(dark ? ThemeMode::Dark : ThemeMode::Light);
+        // A window gives its first button the focus, so the safe choice comes first as in the real dialogs.
+        QWidget window;
+        QPushButton cancel("취소", &window), button("삭제", &window);
+        cancel.setGeometry(10, 10, 160, 44);
+        button.setGeometry(10, 64, 160, 44);
+        if (role)
+            setActionRole(&button, ActionRole::Destructive);
+        else
+            button.setProperty("tone", "error");
+        for (auto* each : {&cancel, &button}) each->setFocusPolicy(Qt::StrongFocus);
+        window.setStyleSheet(KeefiTheme::localStyleSheet(&window));
+        window.resize(180, 118);
+        window.show();
+        window.activateWindow();
+        cancel.setFocus();
+        QTRY_VERIFY(cancel.hasFocus());
+        const auto topBorder = [&] {
+            const auto image = button.grab().toImage();
+            return image.pixelColor(image.width() / 2, 0);
+        };
+        QVERIFY(!button.hasFocus());
+        QCOMPARE(topBorder(), themeColors().danger);
+        QTest::keyClick(&cancel, Qt::Key_Tab);
+        QTRY_VERIFY(button.hasFocus());
+        QCoreApplication::processEvents();
+        QCOMPARE(topBorder(), themeColors().accent);
+        QCOMPARE(button.palette().color(QPalette::ButtonText), themeColors().danger); // Still reads as destructive.
+    }
+    void progressBeforeTheFirstShowIsPaintedOnceShown() {
+        QPushButton button("실행");
+        button.setStyleSheet(KeefiTheme::localStyleSheet(&button));
+        setActionProgress(&button, true, "실행", "처리 중…");
+        QCOMPARE(button.text(), QStringLiteral("처리 중…"));
+        QVERIFY(!button.isEnabled() && button.property("busy").toBool());
+        button.show();
+        const int busyWidth = button.sizeHint().width();
+        setActionProgress(&button, false, "실행", "처리 중…");
+        QVERIFY(!button.property("busy").toBool());
+        QVERIFY(button.sizeHint().width() < busyWidth);
+    }
     void compactSegmentUsesSpecifiedSizeAndPressedFill() {
         QPushButton button(QStringLiteral("On"));
         applySegmentedControlStyle(&button, 28);
@@ -214,6 +308,83 @@ class ThemeTest final : public QObject {
             QCOMPARE(policy.foreground(MovementDirection::Down),c.koreanDownText); QCOMPARE(themeColors().danger,danger);
         }
     }
+    void allSixHeaderTabsAndTheFirstAccountActionFitAtMinimumWidth() {
+        class Offline final : public TradingTransport {
+          public:
+            void send(quint64,const RequestSpec& request) override { QVERIFY(!request.authenticated); }
+            void abort() override {}
+        } publicApi, compareApi, historyApi, metadata;
+        Vault vault(temporary_.filePath("no-account-vault"));
+        AccountModel accounts(&vault);
+        PortfolioController::Factories factories;
+        factories.prices=[] { return static_cast<TradingTransport*>(nullptr); };
+        PortfolioController portfolio(vault,nullptr,factories);
+        PublicMarketCatalog catalog(&publicApi);
+        MarketCandles candles(&historyApi,std::unique_ptr<PublicCandleSocket>{});
+        MarketCompareSource comparison(&compareApi);
+        comparison.setCollectorRoot(temporary_.filePath("no-market-collector"));
+        QSettings settings(temporary_.filePath("six-tab.ini"),QSettings::IniFormat);
+        LocalWindow window(vault,accounts);
+        window.setPortfolioController(&portfolio);
+        window.setChartSettings(&settings);
+        window.setSecurityStatus(true);
+        window.setPublicMarketCatalog(&catalog,false);
+        window.setChartInstrumentTransport(&metadata);
+        window.setMarketCandles(&candles);
+        window.setMarketCompareSource(&comparison);
+        auto* pages=window.findChild<QTabWidget*>("portfolioPages");
+        QVERIFY(pages);QCOMPARE(pages->count(),6);
+        pages->setCurrentWidget(window.findChild<QWidget*>("connectionsPage"));
+        window.resize(720,640);window.show();
+        auto* connectAccount=window.findChild<QPushButton*>("addAccount");
+        QTRY_VERIFY(connectAccount && connectAccount->isVisible());
+        QCOMPARE(connectAccount->text(),QString("계좌 연결"));
+        QVERIFY(connectAccount->property("primary").toBool());
+        auto* globalCreate=window.findChild<QPushButton*>("createVault");
+        QVERIFY(globalCreate && !globalCreate->property("primary").toBool());
+        QCOMPARE(window.width(),720);
+        for (const auto mode : {ThemeMode::Light,ThemeMode::Dark}) {
+            KeefiTheme::instance()->setMode(mode);
+            QCoreApplication::processEvents();
+            QList<QWidget*> controls;
+            auto* brand=window.findChild<QLabel*>("brandLabel"); QVERIFY(brand);
+            controls.append(brand);
+            for (int index=0;index<pages->count();++index) {
+                auto* button=window.findChild<QPushButton*>(QString("headerTab%1").arg(index));
+                QVERIFY(button && button->isVisible());
+                QCOMPARE(button->text(),pages->tabText(index));
+                const auto textWidth=button->fontMetrics().horizontalAdvance(button->text());
+                QVERIFY2(button->width()>=textWidth+4,qPrintable(button->text()));
+                for (bool focus : {false,true}) {
+                    QStyleOptionButton option;
+                    option.initFrom(button);
+                    option.text=button->text();
+                    option.state.setFlag(QStyle::State_HasFocus,focus);
+                    const auto content=button->style()->subElementRect(QStyle::SE_PushButtonContents,&option,button);
+                    QVERIFY2(content.width()>=textWidth,qPrintable(QString("%1 needs %2px but has %3px, focused=%4")
+                        .arg(button->text()).arg(textWidth).arg(content.width()).arg(focus)));
+                }
+                controls.append(button);
+            }
+            for(const auto* name : {"themeLight","themeDark","createVault","openOptions"}) {
+                auto* button=window.findChild<QPushButton*>(name); QVERIFY(button && button->isVisible());
+                controls.append(button);
+            }
+            QList<QRect> placed;
+            for (auto* item:controls) {
+                const QRect bounds(item->mapTo(&window,QPoint()),item->size());
+                QVERIFY2(window.rect().contains(bounds),qPrintable(item->objectName()));
+                for (const auto& other:placed) QVERIFY2(!bounds.intersects(other),qPrintable(item->objectName()));
+                placed.append(bounds);
+            }
+            const auto folder=qEnvironmentVariable("KEEFI_D1_RENDER_DIR");
+            if (!folder.isEmpty()) {
+                QVERIFY(QDir().mkpath(folder));
+                QVERIFY(window.grab().save(QDir(folder).filePath(mode==ThemeMode::Light?"first-account-light.png":"first-account-dark.png")));
+            }
+        }
+    }
+
     void optionalSyntheticChartShellRenders() {
         const auto output=qEnvironmentVariable("KEEFI_D3_RENDER_DIR");
         if(output.isEmpty()) QSKIP("Optional synthetic D3 shell PNG artifacts; set KEEFI_D3_RENDER_DIR to export.");
@@ -229,7 +400,16 @@ class ThemeTest final : public QObject {
         Vault vault(temporary_.filePath("d3-shell-absent.keefi-vault")); AccountModel accounts(&vault);
         PortfolioController portfolio(vault);portfolio.setAutomaticRefresh(false);
         QSettings profile(temporary_.filePath("d3-shell.ini"),QSettings::IniFormat);
+        // The chart checks the public list before requesting a symbol. Supply
+        // that list via the same synthetic channel as the rest of this suite.
+        SyntheticThemeTransport publicHttp;
+        publicHttp.up="KRW-SYN";publicHttp.down="KRW-DEMO";
+        PublicMarketCatalog catalog(&publicHttp);
+        catalog.refresh();QTRY_VERIFY(!catalog.busy());
+        QVERIFY(catalog.marketListAvailable());
+        QVERIFY(catalog.verifiedMarkets().contains("KRW-SYN"));
         LocalWindow window(vault,accounts);window.setPortfolioController(&portfolio);window.setChartSettings(&profile);
+        window.setPublicMarketCatalog(&catalog,false);
         window.setChartInstrumentTransport(&metadata);window.setMarketCandles(&candles);window.setSecurityStatus(true);
         auto* workspace=window.findChild<ChartWorkspace*>("chartWorkspace");QVERIFY(workspace);
         workspace->indicatorPreferences()->markIntroSeen();workspace->setIdentity("coin:upbit:KRW-SYN");workspace->setTimeframe(60000);
@@ -277,6 +457,10 @@ class ThemeTest final : public QObject {
         window.setSecurityStatus(true); window.resize(1280,940); window.show();
         auto* view=window.findChild<QComboBox*>("exploreView"); QVERIFY(view); view->setCurrentIndex(view->findData("list"));
         auto* section=window.findChild<QComboBox*>("exploreMarketSection"); QVERIFY(section);
+        auto* viewTabs=window.findChild<QWidget*>("exploreViewTabs");
+        auto* marketTabs=window.findChild<QWidget*>("exploreMarketTabs");
+        QVERIFY(viewTabs && marketTabs);
+        QVERIFY(view->isHidden() && section->isHidden());
         auto* filters=window.findChild<QBoxLayout*>("exploreFilters"); QVERIFY(filters);
         auto* search=window.findChild<QLineEdit*>("exploreSearch"); QVERIFY(search); search->setText("SYN");
         auto* rows=window.findChild<QTableWidget*>("exploreMarkets"); QVERIFY(rows); QCOMPARE(rows->rowCount(),2); rows->setCurrentCell(0,0);
@@ -290,16 +474,36 @@ class ThemeTest final : public QObject {
                 // for the required geometry, not an arbitrary sleep duration.
                 const auto direction=width<1050?QBoxLayout::TopToBottom:QBoxLayout::LeftToRight;
                 QTRY_COMPARE_WITH_TIMEOUT(filters->direction(),direction,3000);
-                const auto settled=[&] {
-                    const QRect a(view->mapTo(&window,QPoint{}),view->size());
-                    const QRect b(section->mapTo(&window,QPoint{}),section->size());
-                    const QRect c(search->mapTo(&window,QPoint{}),search->size());
-                    if(a.intersects(b)||b.intersects(c)||a.intersects(c))return false;
-                    if(width<1050)return a.bottom()<b.top()&&b.bottom()<c.top();
-                    return a.right()<b.left()&&b.right()<c.left()&&
-                        qAbs(a.center().y()-b.center().y())<=1&&qAbs(b.center().y()-c.center().y())<=1;
+                // The combo boxes are state models. The market selector is
+                // visible on the map and the text search on the ranking page.
+                // Check every control in both visible sets at both widths.
+                const auto settled=[&](QWidget* required) {
+                    if(!viewTabs->isVisible() || !required->isVisible())return false;
+                    QList<QRect> bounds;
+                    for(int i=0;i<filters->count();++i){
+                        auto* widget=filters->itemAt(i)->widget();
+                        if(!widget || !widget->isVisible())continue;
+                        const QRect rect(widget->mapTo(&window,QPoint{}),widget->size());
+                        if(rect.isEmpty() || !window.rect().contains(rect))return false;
+                        bounds.append(rect);
+                    }
+                    if(bounds.size()<2)return false;
+                    for(int i=1;i<bounds.size();++i){
+                        const auto& a=bounds[i-1];const auto& b=bounds[i];
+                        if(a.intersects(b))return false;
+                        if(width<1050){if(a.bottom()>=b.top())return false;}
+                        else if(a.right()>=b.left()||qAbs(a.center().y()-b.center().y())>1)return false;
+                    }
+                    return true;
                 };
-                QTRY_VERIFY_WITH_TIMEOUT(settled(),3000);
+                view->setCurrentIndex(view->findData("map"));
+                QTRY_VERIFY_WITH_TIMEOUT(settled(marketTabs),3000);
+                QVERIFY(!search->isVisible());
+                QVERIFY(window.grab().save(QDir(output).filePath(QString("%1-map-%2.png").arg(name).arg(width)),"PNG"));
+                view->setCurrentIndex(view->findData("list"));
+                QTRY_VERIFY_WITH_TIMEOUT(settled(search),3000);
+                QVERIFY(!marketTabs->isVisible());
+                QCOMPARE(rows->rowCount(),2);
                 QVERIFY(window.grab().save(QDir(output).filePath(QString("%1-%2.png").arg(name).arg(width)),"PNG"));
             }
         }

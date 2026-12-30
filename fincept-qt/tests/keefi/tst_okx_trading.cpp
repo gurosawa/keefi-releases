@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <optional>
 #include <sodium.h>
 using namespace keefi;
 using namespace keefi::test;
@@ -32,12 +33,12 @@ class Transport final:public TradingTransport{
 public:
     Vault* vault=nullptr;Events* events=nullptr;QList<Operation> sent;QMap<QString,QJsonObject> orders;
     QJsonObject lastMutation;bool timeout=false,reject=false,optionalFail=false,badPages=false,earlyAmend=false;
-    bool journalBeforeSend=true;quint64 epoch=0;
+    bool journalBeforeSend=true;quint64 epoch=0;std::optional<Operation> silent;
     Transport(){orders["100"]=okxOrder();}
     void abort()override{++epoch;}
     int mutations()const{int n=0;for(auto op:sent)if(isMutation(op))++n;return n;}
     void send(quint64 token,const RequestSpec& request)override{
-        QVERIFY(NetworkTradingTransport::allowed(request));sent.append(request.operation);
+        QVERIFY(NetworkTradingTransport::allowed(request));sent.append(request.operation);if(silent==request.operation)return;
         auto result=okxResponse(request);const QUrlQuery query(request.url);
         if(request.operation==Operation::OpenOrders){QJsonArray rows;for(const auto&r:orders)if(r.value("state")=="live"||r.value("state")=="partially_filled")rows.append(r);
             if(badPages)rows.append(rows.first());result=okxJson(rows);}
@@ -79,6 +80,33 @@ private slots:
 
 
 
+    void halfOfAReadIsNoBalance(){
+        Context c;QVERIFY(c.controller.refreshAssets());QTRY_VERIFY_WITH_TIMEOUT(!c.controller.busy(),5000);
+        QVERIFY(c.controller.assetCapture().snapshot.balanceComplete);
+        // Stopped after the trading wallet was read again. The funding wallet is only known from before.
+        c.transport.silent=Operation::FundingBalance;c.transport.sent.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(c.controller.canReconnectAssets(),3000);QVERIFY(c.controller.refreshAssets());
+        QTRY_VERIFY_WITH_TIMEOUT(c.transport.sent.contains(Operation::FundingBalance),5000);QVERIFY(c.controller.interruptRead());
+        QVERIFY(c.controller.assetCapture().snapshot.id.isEmpty());QVERIFY(!c.controller.assetReadComplete());
+        c.transport.silent={};c.transport.optionalFail=true;c.transport.sent.clear();
+        QTRY_VERIFY_WITH_TIMEOUT(c.controller.canReconnectAssets(),3000);QVERIFY(c.controller.refreshAssets());
+        QTRY_VERIFY_WITH_TIMEOUT(!c.controller.busy(),5000);QVERIFY(c.transport.sent.contains(Operation::FundingBalance));
+        QVERIFY(c.controller.assetCapture().snapshot.id.isEmpty());QVERIFY(c.controller.status().startsWith("자금 계좌 잔고 조회 실패"));
+        c.transport.optionalFail=false;
+        QTRY_VERIFY_WITH_TIMEOUT(c.controller.canReconnectAssets(),3000);QVERIFY(c.controller.refreshAssets());
+        QTRY_VERIFY_WITH_TIMEOUT(c.controller.assetReadComplete(),5000);QVERIFY(c.controller.assetCapture().snapshot.balanceComplete);
+    }
+    void aReadStoppedBeforeTheFirstWalletKeepsTheLastBalance(){
+        Context c;QVERIFY(c.controller.refreshAssets());QTRY_VERIFY_WITH_TIMEOUT(!c.controller.busy(),5000);
+        const auto known=c.controller.assetCapture().snapshot;QVERIFY(known.balanceComplete);
+        for(const auto step:{Operation::Time,Operation::AccountConfig,Operation::Account}){
+            c.transport.silent=step;c.transport.sent.clear();
+            QTRY_VERIFY_WITH_TIMEOUT(c.controller.canReconnectAssets(),3000);QVERIFY(c.controller.refreshAssets());
+            QTRY_VERIFY_WITH_TIMEOUT(c.transport.sent.contains(step),5000);QVERIFY(c.controller.interruptRead());
+            const auto kept=c.controller.assetCapture().snapshot;
+            QVERIFY(kept.balanceComplete);QCOMPARE(kept.id,known.id);QCOMPARE(kept.timeMs,known.timeMs);
+        }
+    }
     void duplicateScopeNeverBecomesComplete(){Context c;c.transport.badPages=true;c.controller.refresh("BTC-USDT");QTRY_VERIFY_WITH_TIMEOUT(!c.controller.busy(),5000);QVERIFY(!c.controller.connected());QVERIFY(c.controller.coverage().contains("계좌 미체결 · 조회 실패"));QCOMPARE(c.transport.mutations(),0);}
 };
 QTEST_MAIN(OkxTradingTest)

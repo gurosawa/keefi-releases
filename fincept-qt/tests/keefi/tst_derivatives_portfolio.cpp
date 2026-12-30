@@ -65,11 +65,43 @@ QString addOkx(Vault& vault,const QString& market,const QString& suffix){
 class DerivativesPortfolioTest final:public QObject {
     Q_OBJECT
 private slots:
+    void aFundingWalletThatFailsLeavesTheLastBalance(){
+        // A regional account reads its two wallets one after the other. 50 USDT move between the first read and the second.
+        class Wire final:public TradingTransport {
+        public:
+            QString trading="10200",funding="50";bool fails=false;QList<Operation> sent;void abort()override{}
+            void send(quint64 token,const RequestSpec& request)override{
+                QVERIFY(!isMutation(request.operation));sent.append(request.operation);auto response=okxResponse(request);
+                const auto cash=[](const QString& amount){return QJsonObject{{"ccy","USDT"},{"cashBal",amount},{"eq",amount},{"bal",amount},{"availBal",amount},{"frozenBal","0"},{"liab",""}};};
+                if(request.operation==Operation::Account)response=okxJson({QJsonObject{{"uTime",QString::number(QDateTime::currentMSecsSinceEpoch())},{"details",QJsonArray{cash(trading)}}}});
+                if(request.operation==Operation::FundingBalance)response=fails?okxJson({},"50000",503):okxJson({cash(funding)});
+                QTimer::singleShot(1,this,[this,token,response]{emit finished(token,response);});
+            }
+        } wire;
+        QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));auto account=okxAccount("live","us");account.id.clear();
+        QVERIFY(vault.addAccount(account,{{"api_key","FakeReadKeyUs"},{"secret","FakeReadSecretUs"},{"passphrase","FakeReadPass"}},StorageMode::EncryptedVault));
+        const auto id=vault.accounts().first().id;
+        PortfolioController::Factories f;f.trading=[&](const AccountRecord&){return &wire;};f.prices=[]{return new NoPrices;};
+        PortfolioController p(vault,nullptr,f);p.setAutomaticRefresh(true);
+        const auto quantity=[&]{
+            const auto rows=p.snapshots();const auto view=presentPortfolio(rows,AssetValuation::value(rows,{},"KRW",QDateTime::currentMSecsSinceEpoch(),DisplayFreshnessMs),p.connections());
+            return view.groups.size()==1?portfolioQuantity(view.groups.first()):QString{};
+        };
+        const auto state=[&]{return p.connections().first().state;};
+        const auto again=[&]{QTRY_VERIFY_WITH_TIMEOUT(p.trading(id)->canReconnectAssets(),3000);wire.sent.clear();p.refreshConnection(id);};
+        QTRY_COMPARE_WITH_TIMEOUT(state(),QString("complete"),5000);QCOMPARE(quantity(),QString("10250"));
+        const auto known=p.snapshots();wire.trading="10250";wire.funding="0";wire.fails=true;
+        again();QTRY_COMPARE_WITH_TIMEOUT(state(),QString("failed"),5000);QVERIFY(wire.sent.contains(Operation::FundingBalance));
+        QVERIFY(p.connections().first().stage.startsWith("자금 계좌 잔고 조회 실패"));QVERIFY(p.canReconnectConnection(id)||!p.trading(id)->canReconnectAssets());
+        QVERIFY(p.snapshots()==known);QCOMPARE(quantity(),QString("10250"));
+        wire.fails=false;again();QTRY_COMPARE_WITH_TIMEOUT(state(),QString("complete"),5000);
+        QVERIFY(p.snapshots().first().id!=known.first().id);QCOMPARE(quantity(),QString("10250"));
+    }
     void globalOkxAliasesShareOneCompleteEquitySnapshot(){
         QTemporaryDir directory;Vault vault(directory.filePath("vault.bin"));QVERIFY(vault.create(Password));
         QVERIFY(!addOkx(vault,"spot","ONE").isEmpty());QVERIFY(!addOkx(vault,"okx_futures","TWO").isEmpty());
-        QList<OkxRead*> transports;PortfolioController::Factories f;
-        f.trading=[&](const AccountRecord&){auto* t=new OkxRead;transports<<t;return t;};f.prices=[] {return new NoPrices;};
+        QObject owner;QList<OkxRead*> transports;PortfolioController::Factories f;
+        f.trading=[&](const AccountRecord&){auto* t=new OkxRead;t->setParent(&owner);transports<<t;return t;};f.prices=[] {return new NoPrices;};
         PortfolioController portfolio(vault,nullptr,f);portfolio.setAutomaticRefresh(true);
         const auto complete=[&]{const auto rows=portfolio.connections();return rows.size()==2&&std::all_of(rows.cbegin(),rows.cend(),[](const auto& c){return c.state=="complete";});};
         QTRY_VERIFY_WITH_TIMEOUT(complete(),6000);
@@ -88,7 +120,8 @@ private slots:
         QTemporaryDir directory;Vault vault(directory.filePath("vault.bin"));QVERIFY(vault.create(Password));
         QVERIFY(!addOkx(vault,"spot","ONE").isEmpty());QVERIFY(!addOkx(vault,"okx_futures","TWO").isEmpty());
         PortfolioController::Factories f;
-        f.trading=[](const AccountRecord& a){auto* t=new OkxRead;t->uid=a.alias.endsWith("ONE")?"123456789":"987654321";return t;};f.prices=[] {return new NoPrices;};
+        QObject owner;
+        f.trading=[&](const AccountRecord& a){auto* t=new OkxRead;t->setParent(&owner);t->uid=a.alias.endsWith("ONE")?"123456789":"987654321";return t;};f.prices=[] {return new NoPrices;};
         PortfolioController portfolio(vault,nullptr,f);portfolio.setAutomaticRefresh(true);
         QTRY_COMPARE_WITH_TIMEOUT(portfolio.snapshots().size(),2,3000);
         const auto valued=AssetValuation::value(portfolio.snapshots(),{},"USDT",QDateTime::currentMSecsSinceEpoch());

@@ -35,7 +35,6 @@ bool fresh(const AssetEvidence& e,qint64 at,qint64 age) {
     return e.complete&&!e.source.isEmpty()&&!e.scope.isEmpty()&&e.receivedAtMs>0&&e.receivedAtMs<=at&&at-e.receivedAtMs<=age&&
         (e.sourceTimeMs==0||(e.sourceTimeMs>0&&e.sourceTimeMs<=at&&at-e.sourceTimeMs<=age));
 }
-qint64 priceTime(const AssetEvidence& e) { return e.sourceTimeMs > 0 ? e.sourceTimeMs : e.receivedAtMs; }
 bool publicClockOrder(const AssetEvidence& e) {
     // Preserve both clocks. Admission permits a source lead of at most 2 s;
     // publicPrice/fresh still reject any source later than the valuation time.
@@ -219,6 +218,10 @@ QString sumAssetAmounts(const QStringList& amounts) {
     return belowZero && total != "0" ? "-" + total : total;
 }
 
+bool observedLater(const AssetQuote& next, const AssetQuote& known) {
+    const auto at = priceTime(next.evidence), before = priceTime(known.evidence);
+    return at > before || (at == before && decimal::normalize(next.price) != decimal::normalize(known.price));
+}
 AssetValuationResult AssetValuation::value(const QList<AssetSnapshot>& snapshots,const QList<AssetQuote>& quotes,const QString& currency,qint64 at,qint64 age,const QList<AssetQuote>& displayOnlyReferences,const QSet<QString>& excludedAssets) {
     AssetValuationResult r;r.currency=currency;r.timeMs=at;r.knownSubtotal="0";r.complete=!snapshots.isEmpty()&&!currency.isEmpty()&&at>0&&age>=0;r.reconciled=r.complete;
     QuoteIndex indexedQuotes(quotes, &displayOnlyReferences);

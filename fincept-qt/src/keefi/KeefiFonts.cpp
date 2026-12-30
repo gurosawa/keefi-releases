@@ -98,6 +98,12 @@ QFont KeefiFonts::font(FontRole role) {
     // regular. 400/500/600/700 resolve correctly by weight on CoreText.
     if (number || role == FontRole::Hero44 || role == FontRole::Lead28) result.setStyleName(style);
     result.setHintingPreference(QFont::PreferDefaultHinting);
+#ifdef Q_OS_LINUX
+    // FreeType can rasterize the same enlarged glyph differently after a
+    // fractional translation. Align large share-card figures to pixel boundaries.
+    if (role == FontRole::Hero44 || role == FontRole::Lead28 || role == FontRole::Value22)
+        result.setHintingPreference(QFont::PreferFullHinting);
+#endif
     result.setStyleStrategy(number ? QFont::NoAntialias : QFont::PreferAntialias);
     return result;
 }

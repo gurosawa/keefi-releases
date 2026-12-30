@@ -1,4 +1,5 @@
 #include "keefi/MarketCompareView.h"
+#include "keefi/LocalMenuControls.h"
 #include "keefi/MarketComparePeriod.h"
 #include "keefi/SegmentedControlStyle.h"
 #include "keefi/LocalComboBox.h"
@@ -724,6 +725,7 @@ MarketCompareView::MarketCompareView(MarketCompareSource* source, QWidget* paren
     intervalMenu_->setToolTip(QStringLiteral("봉 간격을 직접 고르면 자동 선택이 풀려요. 1달은 30일, 3달은 90일이에요."));
     header->addWidget(intervalMenu_);
     auto* intervalPopup=new QMenu(this);
+    applyLocalMenuStyle(intervalPopup);
     intervalPopup->setObjectName(QStringLiteral("marketCompareIntervalPopup"));
     auto* controlsWidget=new QWidget(intervalPopup);
     auto* controls = new QHBoxLayout(controlsWidget);
@@ -1172,7 +1174,7 @@ void MarketCompareView::rebuild() {
         if(row<periodTable_->rowCount()){
             auto* name=periodTable_->item(row,0);
             name->setText(shortName(series.spec.identity,series.spec.name));
-            name->setToolTip(series.spec.name);name->setForeground(c.text);
+            name->setToolTip(plainToolTip(series.spec.name));name->setForeground(c.text);
             for(size_t period=0;period<PeriodPlans.size();++period){
                 const auto& plan=PeriodPlans[period];
                 const auto& window = columns[period].window;
@@ -1180,16 +1182,16 @@ void MarketCompareView::rebuild() {
                 auto* cell=periodTable_->item(row,int(period)+1);
                 cell->setText(value.percent?percentText(*value.percent):QStringLiteral("—"));
                 cell->setForeground(!value.percent||*value.percent==0?c.text3:*value.percent>0?c.up:c.down);
-                cell->setToolTip(periodReturnTooltip(series,plan,window,value));
+                cell->setToolTip(plainToolTip(periodReturnTooltip(series,plan,window,value)));
             }
             const bool isBase=seriesKey(series.spec.identity)==seriesKey(baseIdentity_);
             auto* relationship=periodTable_->item(row,5);
             relationship->setText(isBase?QStringLiteral("기준"):MarketCompare::relationLabel(relation20));
             relationship->setForeground(isBase?c.text3:c.text2);
             relationship->setData(RelationValueRole,isBase||!relation20?QVariant{}:QVariant(*relation20));
-            relationship->setToolTip(isBase?QStringLiteral("선택한 기준 종목이에요"):
+            relationship->setToolTip(plainToolTip(isBase?QStringLiteral("선택한 기준 종목이에요"):
                 QStringLiteral("기준: %1\n20봉 %2 · 60봉 %3\n눈금은 20봉 연동 정도의 크기예요. 방향은 낱말로 표시해요.")
-                    .arg(baseSelector_->currentText(),signedTwo(relation20),signedTwo(relation60)));
+                    .arg(baseSelector_->currentText(),signedTwo(relation20),signedTwo(relation60))));
         }
         if(auto* chip=chips_.value(seriesKey(series.spec.identity))){
             const bool isBase=seriesKey(series.spec.identity)==seriesKey(baseIdentity_);
@@ -1216,11 +1218,11 @@ void MarketCompareView::rebuild() {
     legendText_=QTextDocumentFragment::fromHtml(legend.join(QStringLiteral("<br>"))).toPlainText();
     const auto summary=available.size()==4?comparisonSummary(summaryEntries):QString{};
     summary_->setText(summary);
-    summary_->setToolTip(summary);
+    summary_->setToolTip(plainToolTip(summary));
     summary_->setVisible(!summary.isEmpty());
     baseSelector_->updateGeometry();wonSelector_->updateGeometry();
-    baseSelector_->setToolTip(baseSelector_->currentText());
-    wonSelector_->setToolTip(wonSelector_->currentText());
+    baseSelector_->setToolTip(plainToolTip(baseSelector_->currentText()));
+    wonSelector_->setToolTip(plainToolTip(wonSelector_->currentText()));
 
     QList<TimeSpan> weekends;
     for (const auto& series : available) {
@@ -1288,7 +1290,7 @@ void MarketCompareView::rebuild() {
     notesText_=notes.join(QStringLiteral("\n"));
     const auto collectorText=collectorNotes.join(QStringLiteral(" · "));
     collectorStatus_->setText(collectorText);
-    collectorStatus_->setToolTip(collectorText);
+    collectorStatus_->setToolTip(plainToolTip(collectorText));
     information_->setInformation(QStringLiteral("시장 비교"),
         QStringLiteral("금·원유·나스닥·비트코인을 같은 기준 시점에서 겹쳐 보고, 같이·따로·반대로 움직이는지 봐요.\n\n")
             +informationNotes.join(QStringLiteral("\n")));
@@ -1300,6 +1302,6 @@ void MarketCompareView::rebuild() {
     const auto basis=baseOpenMs_?timeText(baseOpenMs_,actualInterval>0?actualInterval:snapshot.intervalMs)+QStringLiteral(" KST · UTC+9"):QStringLiteral("없음");
     status_->setText(intervalLabel+QStringLiteral(" · 기준 봉 %1 · 완료 봉만 계산해요").arg(basis)
         +(snapshot.loading?QStringLiteral(" · 받는 중…"):QString{})+QStringLiteral(" · 차트를 누르면 그 시점이 기준"));
-    status_->setToolTip(status_->text());
+    status_->setToolTip(plainToolTip(status_->text()));
 }
 } // namespace keefi

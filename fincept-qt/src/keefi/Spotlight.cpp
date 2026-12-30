@@ -1,4 +1,5 @@
 #include "keefi/PlainToolTip.h"
+#include "keefi/LocalMenuControls.h"
 #include <QSignalBlocker>
 #include "keefi/Spotlight.h"
 #include "keefi/UsabilityPresentation.h"
@@ -295,6 +296,7 @@ SpotlightCard::SpotlightCard(const QString& key, const QString& title, QWidget* 
     modeButton_->setProperty("spotlightMode", true);
     modeButton_->setCursor(Qt::PointingHandCursor);
     auto* menu = new QMenu(modeButton_);
+    applyLocalMenuStyle(menu);
     connect(menu, &QMenu::aboutToShow, this, [this, menu] {
         menu->clear();
         for (const auto& m : modes_) {

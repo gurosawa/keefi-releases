@@ -1,4 +1,6 @@
 #include "keefi/AssetShareDialog.h"
+#include "keefi/ActionControls.h"
+#include "keefi/DialogSizing.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/LedgerTextLabel.h"
 #include "keefi/LocalCheckBox.h"
@@ -33,6 +35,7 @@ struct AssetShareDialog::Private {
     quint64 generation=0;
     bool available() const { return rendered.available&&!rendered.image.isNull(); }
     void controls() {
+        setActionProgress(save, saving, QObject::tr("PNG 저장"), QObject::tr("저장 중…"));
         save->setEnabled(!saving&&available());
         market->setEnabled(!saving&&markets.size()>1);period->setEnabled(!saving);
         const bool allowed=!saving&&!personalRevoked&&snapshot.personal.has_value();
@@ -87,16 +90,36 @@ struct AssetShareDialog::Private {
 AssetShareDialog::AssetShareDialog(AssetShareSnapshot snapshot, AssetShareOptions options, QWidget* parent)
     : QDialog(parent), d_(std::make_unique<Private>()) {
     d_->q=this;d_->snapshot=std::move(snapshot);d_->options=options;
-    setObjectName("assetShareDialog");setWindowTitle(tr("자산 카드 · 로컬 PNG"));setFont(KeefiFonts::font(FontRole::Body15));resize(1100,760);
-    auto* columns=new QHBoxLayout(this);columns->setSpacing(18);
+    setObjectName("assetShareDialog");setWindowTitle(tr("자산 카드 · 로컬 PNG"));setFont(KeefiFonts::font(FontRole::Body15));
+    const auto preferred = dialogSizeForScreen(parent ? parent : this, QSize(1100, 760));
+    resize(preferred);
+    const bool stacked = preferred.width() < 680;
+    const bool compact = stacked || preferred.height() < 460;
+    auto* outer = new QVBoxLayout(this);
+    QWidget* content = compact ? addScrollableDialogContent(outer, "assetShareScroll", tr("카드 미리보기와 공유 항목"))
+                               : this;
+    auto* columns = new QBoxLayout(stacked ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+    columns->setSpacing(18);
+    if (compact) {
+        content->setLayout(columns);
+        columns->setContentsMargins(0, 0, 0, 0);
+        columns->setSizeConstraint(QLayout::SetMinAndMaxSize);
+    } else {
+        outer->addLayout(columns, 1);
+    }
     auto* previewColumn=new QVBoxLayout;columns->addLayout(previewColumn,1);
-    auto* optionsPanel=new QWidget(this);optionsPanel->setObjectName("assetShareOptions");optionsPanel->setMinimumWidth(340);optionsPanel->setMaximumWidth(410);
+    auto* optionsPanel = new QWidget(content);
+    optionsPanel->setObjectName("assetShareOptions");
+    if (!stacked) {
+        optionsPanel->setMinimumWidth(340);
+        optionsPanel->setMaximumWidth(410);
+    }
     auto* layout=new QVBoxLayout(optionsPanel);columns->addWidget(optionsPanel);
-    d_->privacy=new QLabel(this);d_->privacy->setObjectName("assetSharePrivacy");d_->privacy->setTextFormat(Qt::PlainText);
+    d_->privacy=new QLabel(content);d_->privacy->setObjectName("assetSharePrivacy");d_->privacy->setTextFormat(Qt::PlainText);
     d_->privacy->setFont(KeefiFonts::font(FontRole::Caption12));d_->privacy->setWordWrap(true);previewColumn->addWidget(d_->privacy);
-    d_->preview=new QLabel(this);d_->preview->setObjectName("assetSharePreview");d_->preview->setAccessibleName(tr("자산 가격 변화 카드 미리보기"));
-    d_->preview->setAlignment(Qt::AlignCenter);d_->preview->setMinimumSize(440,400);d_->preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);previewColumn->addWidget(d_->preview,1);
-    d_->status=new LedgerTextLabel(FontRole::Secondary14,this);d_->status->setObjectName("assetShareStatus");
+    d_->preview=new QLabel(content);d_->preview->setObjectName("assetSharePreview");d_->preview->setAccessibleName(tr("자산 가격 변화 카드 미리보기"));
+    d_->preview->setAlignment(Qt::AlignCenter);d_->preview->setMinimumSize(260,220);d_->preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);previewColumn->addWidget(d_->preview,1);
+    d_->status=new LedgerTextLabel(FontRole::Secondary14,content);d_->status->setObjectName("assetShareStatus");
     d_->status->setTextFormat(Qt::PlainText);d_->status->setWordWrap(true);previewColumn->addWidget(d_->status);
     auto* selectors=new QHBoxLayout;
     d_->period=new QComboBox(this);d_->period->setObjectName("assetSharePeriod");d_->period->setAccessibleName(tr("카드 기간"));d_->period->setMinimumHeight(44);
@@ -120,8 +143,9 @@ AssetShareDialog::AssetShareDialog(AssetShareSnapshot snapshot, AssetShareOption
     connect(d_->period,&QComboBox::activated,this,[this](int index){const auto period=AssetSharePeriod(d_->period->itemData(index).toInt());
         d_->snapshot.period=period;d_->invalidatePublic();emit periodRequested(period);});
     layout->addStretch();auto* actions=new QHBoxLayout;actions->addStretch();
-    d_->save=new QPushButton(tr("PNG 저장"),this);d_->save->setObjectName("assetShareSave");d_->save->setMinimumSize(44,44);actions->addWidget(d_->save);
-    auto* close=new QPushButton(tr("닫기"),this);close->setObjectName("assetShareClose");close->setMinimumSize(44,44);actions->addWidget(close);layout->addLayout(actions);
+    d_->save=new QPushButton(tr("PNG 저장"),this);d_->save->setObjectName("assetShareSave");setActionRole(d_->save, ActionRole::Primary);d_->save->setMinimumSize(44,44);actions->addWidget(d_->save);
+    auto* close=new QPushButton(tr("닫기"),this);close->setObjectName("assetShareClose");close->setMinimumSize(44,44);actions->addWidget(close);
+    (compact ? outer : layout)->addLayout(actions);
     connect(close,&QPushButton::clicked,this,&QDialog::reject);
     connect(d_->save,&QPushButton::clicked,this,[this]{d_->saveClicked();});
     d_->refresh();

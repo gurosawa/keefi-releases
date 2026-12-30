@@ -87,7 +87,7 @@ class ExploreTodayView final : public QWidget {
     QHash<QString,TodayLedgerRow*> rows_;
     QList<QWidget*> groups_; // 김프·금리, 세계 지수, 환율, 원자재: fixed heights, top aligned.
     QVBoxLayout* indexRows_=nullptr;
-    QString mode_="morning";
+    QString mode_="morning", headlineText_;
     int metricColumns_=0;
     QList<QLabel*> contributionLabels_;
     QList<QProgressBar*> contributionBars_;

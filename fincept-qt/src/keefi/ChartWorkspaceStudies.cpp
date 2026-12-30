@@ -96,7 +96,7 @@ void ChartWorkspace::refreshTrendTable(){
             for(const auto& row:observation.series.candles)stream<<row.startsAtMs<<row.open<<row.high<<row.low<<row.close<<row.volume;for(const auto& row:observation.timeline.rows)stream<<row.startsAtMs<<row.completesAtMs<<row.eligible<<row.connectsPrevious<<row.reason;
             const auto result=trendResults_.value(id);const bool ready=observation.series.available&&!observation.delayed&&!observation.loading&&result.state.available;
             item->setText(column,ready?(result.state.direction==IndicatorDirection::Up?tr("▲ 위"):result.state.direction==IndicatorDirection::Down?tr("▼ 아래"):tr("같음")):observation.delayed?tr("지연"):observation.loading?QStringLiteral("—"):tr("자료 없음"));
-            item->setToolTip(column,observation.status+"\n"+result.state.reason+tr("\n실제 완료 봉의 SMA20 변화 · 최대 10종목"));item->setTextAlignment(column,Qt::AlignCenter);++column;
+            item->setToolTip(column,plainToolTip(observation.status+"\n"+result.state.reason+tr("\n실제 완료 봉의 SMA20 변화 · 최대 10종목")));item->setTextAlignment(column,Qt::AlignCenter);++column;
         }
     }
     for(int i=1;i<4;++i)trendRows_->setColumnWidth(i,44);trendRows_->setColumnWidth(0,qMax(48,trendRows_->viewport()->width()-132));trendRows_->verticalScrollBar()->setValue(scroll);
@@ -162,7 +162,7 @@ void ChartWorkspace::refreshStudyPanels(){
         const auto tf=state.id=="whales"||state.id=="strong"?tr("실제 1분"):state.id=="stock_flow"?tr("일별"):state.id=="oi"||state.id=="contract"?tr("실제 1시간"):studyPeriod(timeframeMs_);
         item->setText(0,state.label+(state.hidden?tr(" · 숨김"):QString{})+" · "+tf+"\n"+state.status);
         item->setData(0,Qt::UserRole,state.label);item->setData(0,studyIdRole,state.id);item->setSizeHint(0,QSize(0,44));
-        item->setToolTip(0,state.label+" · "+tf+"\n"+state.status+"\n"+state.reason);
+        item->setToolTip(0, plainToolTip(state.label+" · "+tf+"\n"+state.status+"\n"+state.reason));
         const int previousRow=indicatorRows_->indexOfTopLevelItem(item);
         if(previousRow!=row){
             if(previousRow>=0)indicatorRows_->takeTopLevelItem(previousRow);
@@ -359,7 +359,7 @@ void ChartWorkspace::renderMarketContext() {
     QStringList details;
     if(matches&&!marketContext_.conversionDetail.isEmpty())details.append(marketContext_.conversionDetail);
     if(matches&&!marketContext_.premiumDetail.isEmpty())details.append(marketContext_.premiumDetail);
-    priceConversion_->setToolTip(details.join(QStringLiteral("\n\n")));priceConversion_->setAccessibleName(conversion);
+    priceConversion_->setToolTip(plainToolTip(details.join(QStringLiteral("\n\n"))));priceConversion_->setAccessibleName(conversion);
     priceConversion_->setProperty("contextAvailable",!conversion.isEmpty());
     // Related markets, most relevant first: as many whole items as the row has room for.
     const auto width=[&](const QString& text){
@@ -379,7 +379,7 @@ void ChartWorkspace::renderMarketContext() {
             (item.closed?colored(QStringLiteral(" ●"),colors.text3):QString{})+(item.change.isEmpty()?QString{}:colored(QStringLiteral(" ")+item.change,changeColor)));
     }
     relatedMarkets_->setText(html.join(colored(QStringLiteral(" · "),colors.text3)));
-    relatedMarkets_->setToolTip(tips.join(QStringLiteral("\n")));relatedMarkets_->setAccessibleName(plain.join(QStringLiteral(", ")));
+    relatedMarkets_->setToolTip(plainToolTip(tips.join(QStringLiteral("\n"))));relatedMarkets_->setAccessibleName(plain.join(QStringLiteral(", ")));
     relatedMarkets_->setProperty("contextAvailable",matches&&!marketContext_.related.isEmpty());
     QStringList allRelated;
     if(!conversion.isEmpty())allRelated<<conversion;

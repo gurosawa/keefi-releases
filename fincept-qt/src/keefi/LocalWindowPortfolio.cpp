@@ -1,4 +1,7 @@
 #include "keefi/LocalWindow.h"
+#include "keefi/ReportPage.h"
+#include "keefi/VaultDialog.h"
+#include "keefi/ActionControls.h"
 #include "keefi/LocalWindowHelpers_p.h"
 #include "keefi/PlainToolTip.h"
 #include "keefi/ProfileSettings.h"
@@ -340,8 +343,8 @@ void LocalWindow::setPortfolioController(PortfolioController* controller) {
     connect(priceDetails,&QPushButton::clicked,this,[this]{
         if(!accountReadsAvailable(vault_)||!securityReady_||portfolio_->pricingStatus().isEmpty())return;
         auto* box=new QMessageBox(QMessageBox::Information,tr("원화 평가 상태"),portfolio_->pricingStatus(),QMessageBox::Ok,this);
-        box->setObjectName("publicPriceDetails");box->setTextFormat(Qt::PlainText);box->setInformativeText(portfolio_->pricingDetails());box->setAttribute(Qt::WA_DeleteOnClose);
-        auto* retryPrice=box->addButton(tr("가격 다시 조회"),QMessageBox::ActionRole);retryPrice->setEnabled(!portfolio_->pricingBusy());
+        box->setObjectName("publicPriceDetails");box->button(QMessageBox::Ok)->setText(tr("닫기"));box->setTextFormat(Qt::PlainText);box->setInformativeText(portfolio_->pricingDetails());box->setAttribute(Qt::WA_DeleteOnClose);
+        auto* retryPrice=box->addButton(tr("가격 다시 조회"),QMessageBox::ActionRole);setActionRole(retryPrice, ActionRole::Primary);retryPrice->setEnabled(!portfolio_->pricingBusy());
         connect(retryPrice,&QPushButton::clicked,box,[this,box]{portfolio_->refreshPrices();box->accept();});
         connect(&vault_,&Vault::aboutToLock,box,[box]{box->setText({});box->setInformativeText({});box->reject();});box->show();
     });
@@ -376,7 +379,7 @@ void LocalWindow::setPortfolioController(PortfolioController* controller) {
         if (!accountReadsAvailable(vault_)) return;
         QString error;
         if (!valuationPreferences_->setExcluded(asset, excluded, &error))
-            QMessageBox::warning(this, tr("평가 범위"), error);
+            local_window_detail::showTransientFeedback(feedback_, tr("평가 범위를 저장하지 못했어요. %1").arg(error));
     });
     // Scroll instead of squeezing the account form below its minimum height in short windows.
     auto* connectionsPage=new QScrollArea(pages);connectionsPage_=connectionsPage;connectionsPage->setObjectName("connectionsPage");connectionsPage->setWidgetResizable(true);connectionsPage->setFrameShape(QFrame::NoFrame);
@@ -398,8 +401,22 @@ void LocalWindow::setPortfolioController(PortfolioController* controller) {
     connectionsLayout->addWidget(accountPanel_,1);
     connectionsLayout->addWidget(statusToggle,0,Qt::AlignLeft);
     connectionsLayout->addWidget(connectionStatus_);
+    auto* brokerViews = new QWidget(connectionsContent);
+    brokerViews->setObjectName("connectionBrokerViews");
+    auto* brokerLayout = new QVBoxLayout(brokerViews);
+    brokerLayout->setContentsMargins(0, 0, 0, 0);
+    connectionsLayout->addWidget(brokerViews);
     connectionsPage->setWidget(connectionsContent);
-    pages->addTab(home,tr("내 자산"));pages->addTab(connectionsPage,tr("계좌·연결"));root->insertWidget(position,pages,1);
+    pages->addTab(home,tr("내 자산"));
+    pages->addTab(connectionsPage,tr("내 계좌"));
+    auto* reports = new report::ReportPage(vault_,portfolio_,pages);
+    reports->setSecurityReady(securityReady_);
+    connect(reports,&report::ReportPage::vaultRequested,this,[this] {
+        openVaultDialog(int(vault_.exists() ? VaultDialog::Mode::Unlock : VaultDialog::Mode::Create),{},nullptr,
+            tr("매매 기록을 보호하려면 금고를 열어 주세요. 완료하면 리포트로 돌아옵니다."));
+    });
+    pages->addTab(reports,tr("리포트"));
+    root->insertWidget(position,pages,1);
     connect(pages,&QTabWidget::currentChanged,this,[this]{flushPortfolioLoadingProjection();if(portfolioAssetsDirty_)renderPortfolioAssets();syncHeaderTabs();refreshTrust();syncConnectionLayout();if(portfolioDayView_->isVisible()||(todayDashboard_&&todayDashboard_->isVisible()))refreshDayHistory();});syncHeaderTabs();
     auto* stage = findChild<QLabel*>("stageBanner");
     stage->hide(); // Its sentence is now the page's empty state and tooltips.
@@ -825,14 +842,17 @@ void LocalWindow::refreshPortfolio() {
         refreshDayHistory();
     portfolioComplete_ = !states.isEmpty() && completed == states.size() &&
         std::all_of(snapshots.cbegin(), snapshots.cend(), [](const auto& s) { return s.balanceComplete; });
-    // Per-account detail lives in 계좌·연결; the home keeps one status line plus pricing.
+    // Per-account detail lives in 내 계좌; the home keeps one status line plus pricing.
     const int problems=refreshConnectionStatus();
     portfolioProgress_->setText(tr("계좌 %1 / %2 갱신 완료 · %3개 조회 중%4\n%5").arg(completed).arg(states.size()).arg(active)
-        .arg(problems?tr(" · 확인 필요 %1 · 계좌·연결에서 원인과 조치를 확인하세요").arg(problems):QString{},portfolio_->pricingStatus()));
+        .arg(problems?tr(" · 확인 필요 %1 · 내 계좌에서 원인과 조치를 확인하세요").arg(problems):QString{},portfolio_->pricingStatus()));
     portfolioProgress_->setToolTip(tr("조회 결과는 이 PC의 금고와 암호화 원장에 보관합니다."));
     QString revision;for(const auto& s:snapshots)revision+=s.id+":"+s.connectionId+";";for(const auto& p:prices)revision+=p.baseAsset+p.quoteAsset+QString::number(p.evidence.receivedAtMs);
     for(const auto& p:references)revision+="reference:"+p.baseAsset+p.quoteAsset+QString::number(p.evidence.sourceTimeMs)+p.price;
-    for(const auto& state:states)revision+=state.account.id+state.state;
+    // AccountModel may notify the window before the live read session has
+    // applied a rename. Invalidate display rows again when the new alias arrives.
+    for (const auto& state : states)
+        revision += state.account.id + state.state + ":" + QString::number(state.account.alias.size()) + ":" + state.account.alias;
     // Valuation changes only with new inputs or when a piece of evidence ages past the
     // freshness window; the summary and rows below always come from the same valuation.
     constexpr qint64 freshnessMs=DisplayFreshnessMs;
@@ -965,7 +985,7 @@ void LocalWindow::refreshPortfolio() {
         while(auto* old=chips->takeAt(0)){delete old->widget();delete old;}
         const auto chip=[this,chips](const QString& text,const QString& tone,bool toAccounts){
             auto* item=new QPushButton(text,portfolioGaps_);item->setObjectName("portfolioGapChip");item->setProperty("disclose",true);Q_UNUSED(tone);
-            item->setToolTip(toAccounts?tr("계좌·연결에서 원인과 조치를 확인합니다."):tr("이 항목은 확인된 합계에 넣지 않았습니다."));
+            item->setToolTip(toAccounts?tr("내 계좌에서 원인과 조치를 확인합니다."):tr("이 항목은 확인된 합계에 넣지 않았습니다."));
             if(toAccounts)connect(item,&QPushButton::clicked,this,[this]{if(auto* p=findChild<QTabWidget*>("portfolioPages"))p->setCurrentWidget(connectionsPage_);});
             else item->setFocusPolicy(Qt::TabFocus);
             chips->addWidget(item);};
@@ -1165,8 +1185,16 @@ void LocalWindow::applyPortfolioFilter(bool thresholdOnly) {
         (current.parent().isValid() && portfolioAssets_->isRowHidden(current.parent().row(),{})))) {
         portfolioAssets_->setCurrentIndex({});portfolioDetail_->clearDetail();portfolioListDetail_->showList();
     }
-    if(auto* empty=findChild<QLabel*>("portfolioListEmpty"))
-        empty->setVisible(visible==0&&!(portfolioInitialRefresh_&&portfolioCachedView_.groups.isEmpty()));
+    if (auto* empty = findChild<QLabel*>("portfolioListEmpty")) {
+        const bool noMatches = !criteria.search.isEmpty() || !portfolioScopeGroups_.isEmpty();
+        empty->setText(!securityReady_ ? tr("PC 잠금 보호를 확인해 주세요.")
+            : vault_.exists() && !vault_.isUnlocked() ? tr("금고를 열면 보유 자산을 확인할 수 있어요.")
+            : !accounts_.rowCount() ? tr("내 계좌에서 조회용 계좌를 연결하면 보유 자산이 여기에 표시돼요.")
+            : noMatches ? tr("조건에 맞는 자산이 없습니다.")
+            : !portfolioComplete_ ? tr("자산 조회가 끝나지 않았어요. 내 계좌에서 조회 상태를 확인해 주세요.")
+                                  : tr("조회한 범위에 보유 자산이 없어요."));
+        empty->setVisible(visible == 0 && !(portfolioInitialRefresh_ && portfolioCachedView_.groups.isEmpty()));
+    }
     syncPortfolioLayout();
     portfolioFilter_->setCounts(visible, held, unknown, portfolioComplete_);
 }
@@ -1219,7 +1247,24 @@ void LocalWindow::clearAssetShare(){
 }
 void LocalWindow::openAssetShare(){
     if(!portfolio_||chartPrivateBlocked_||chartSourceResetting_||!securityReady_||!accountReadsAvailable(vault_))return;
-    const auto selected=selectedPortfolioGroup();if(!selected||selected->holdings.isEmpty())return;
+    auto selected=selectedPortfolioGroup();if(!selected||selected->holdings.isEmpty())return;
+    // The history clock advances even when the balances and prices haven't
+    // changed. Revalue before freezing a later comparison. Never shift the
+    // timestamp on the cached valuation or broaden a selected custody row.
+    const auto comparison=portfolio_->dayHistoryResult().contributions.comparison;
+    if(comparison.available && comparison.toMs>lastValuation_.asOfMs){
+        const auto rowKeys=[](const PortfolioGroupView& group){
+            QSet<QString> keys;
+            for(const auto& holding:group.holdings) keys.insert(portfolioHoldingKey(holding));
+            return keys;
+        };
+        portfolioRevision_.clear();
+        refreshPortfolio();
+        const auto currentSelection=selectedPortfolioGroup();
+        if(!currentSelection || currentSelection->identity!=selected->identity ||
+           rowKeys(*currentSelection)!=rowKeys(*selected) || !securityReady_ || !accountReadsAvailable(vault_))return;
+        selected=currentSelection;
+    }
     clearAssetShare();assetShareKey_=selected->identity;
     const auto now=QDateTime::currentMSecsSinceEpoch();
     const auto current=[now](qint64 at){return at>0&&at<=now&&now-at<=DisplayFreshnessMs;};

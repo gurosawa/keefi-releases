@@ -1,4 +1,5 @@
 #include <QToolTip>
+#include "keefi/ActionControls.h"
 #include "keefi/ChartAlertsPanel.h"
 #include "keefi/PublicFormatMigration.h"
 #include "keefi/UsabilityPresentation.h"
@@ -335,7 +336,7 @@ void ChartAlertsPanel::openSettings(const QString& requested){
     dialog->setWindowTitle(tr("알림 옵션"));dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->resize(560,680);
     setThemeStyle(dialog,"QPushButton,QCheckBox,QComboBox,QAbstractSpinBox{min-height:44px;min-width:44px;} QPushButton{padding:0 16px;}");
     auto* layout=new QVBoxLayout(dialog);auto* scroll=new QScrollArea(dialog);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidgetResizable(true);scroll->setWidget(createSettingsPage(scroll,requested));layout->addWidget(scroll,1);
-    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,dialog);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);dialog->open();
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,dialog);configureCloseButton(buttons);layout->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::close);dialog->open();
 }
 void ChartAlertsPanel::reviewPhrasePack(const QByteArray& bytes){
     if(d_->review){d_->review->raise();return;}const auto validation=ChartPhrasePack::validate(bytes);
@@ -347,7 +348,11 @@ void ChartAlertsPanel::reviewPhrasePack(const QByteArray& bytes){
     else for(const auto& issue:validation.issues)lines<<issue.code+" · "+issue.kind+" · "+issue.field;
     preview->setFont(KeefiFonts::font(FontRole::Body15));new LedgerTextHighlighter(preview->document());preview->setPlainText(lines.join("\n\n"));layout->addWidget(preview,1);
     auto* reviewed=new QCheckBox(tr("모든 문장을 읽고 내용과 자리표시자를 확인했습니다."),dialog);reviewed->setObjectName("chartPhraseReviewed");reviewed->setEnabled(validation.valid);layout->addWidget(reviewed);
-    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Cancel,dialog);auto* apply=buttons->button(QDialogButtonBox::Apply);apply->setObjectName("chartPhraseApply");apply->setEnabled(false);layout->addWidget(buttons);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Apply|QDialogButtonBox::Cancel,dialog);auto* apply=buttons->button(QDialogButtonBox::Apply);apply->setObjectName("chartPhraseApply");
+    apply->setText(tr("확인한 문장 적용"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("취소"));
+    setActionRole(apply, ActionRole::Primary);
+    apply->setEnabled(false);layout->addWidget(buttons);
     connect(reviewed,&QCheckBox::toggled,dialog,[this,apply,valid=validation.valid](bool checked){apply->setEnabled(checked&&valid&&d_->pack);});
     connect(apply,&QPushButton::clicked,dialog,[this,dialog,bytes,hash=validation.sha256]{if(!d_->pack||!d_->pack->activateReviewed(bytes,hash))return;d_->imported=bytes;d_->reviewedSha=hash;emit publicStateChanged();d_->refresh();dialog->accept();});
     connect(buttons,&QDialogButtonBox::rejected,dialog,&QDialog::reject);dialog->open();

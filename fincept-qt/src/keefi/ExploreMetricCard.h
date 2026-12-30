@@ -53,6 +53,9 @@ struct ExploreMetricCardData {
     ExploreMetricHistory history;
     QList<ExploreMetricEvidence> evidence;
     std::optional<BreadthCounts> breadth;
+    // Why the latest read could not confirm this value. A row shows it on hover;
+    // publicInformation keeps the longer explanation for the information dialog.
+    QString failureText;
     bool operator==(const ExploreMetricCardData&) const = default;
 };
 class ExploreMetricCard final : public QWidget {

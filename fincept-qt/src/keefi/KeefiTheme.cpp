@@ -24,6 +24,22 @@ const ThemeColors dark{
     QColor("#FF6066"), QColor("#FF6066"), QColor("#6AA8FF"), QColor("#6AA8FF"),
     QColor("#3A3A45"), QColor("#1E1E24"), QColor("#FF8A8A"),
     QColor("#C4B5FD"), QColor("#93C5FD"), QColor("#FBBF24"), QColor("#5EEAD4"), QColor("#FBBF24"), QColor("#C5A3FF")};
+// Keep movement semantics and the user's light/dark preference. Increase
+// contrast for field edges, secondary text, focus and selected values together.
+ThemeColors contrasted(const ThemeColors& source, bool useDark) {
+    auto c = source;
+    c.bg = c.input = QColor(useDark ? "#000000" : "#FFFFFF");
+    c.surface = QColor(useDark ? "#151515" : "#F2F4F6");
+    c.text = QColor(useDark ? "#FFFFFF" : "#000000");
+    c.text2 = c.text3 = QColor(useDark ? "#EBEBEB" : "#232323");
+    c.field = c.rule = QColor(useDark ? "#C4C4C4" : "#595959");
+    c.accent = c.accentText = QColor(useDark ? "#FFD36A" : "#913100");
+    c.danger = QColor(useDark ? "#FFADAD" : "#810C14");
+    return c;
+}
+const auto contrastLight = contrasted(light, false);
+const auto contrastDark = contrasted(dark, true);
+constexpr const char* contrastKey = "display/highContrast/v1";
 constexpr const char* preferenceKey = "display/theme/v1";
 QString modeName(ThemeMode mode) {
     return mode == ThemeMode::Light ? QStringLiteral("light") : mode == ThemeMode::Dark ? QStringLiteral("dark") : QStringLiteral("system");
@@ -42,7 +58,11 @@ KeefiTheme* KeefiTheme::instance() {
     return value;
 }
 const ThemeColors& KeefiTheme::colorsFor(bool useDark) { return useDark ? dark : light; }
-const ThemeColors& KeefiTheme::colors() { return colorsFor(instance()->isDark()); }
+const ThemeColors& KeefiTheme::colors() {
+    const auto* theme = instance();
+    if (theme->highContrast()) return theme->isDark() ? contrastDark : contrastLight;
+    return colorsFor(theme->isDark());
+}
 bool KeefiTheme::isDark() const {
     return mode_ == ThemeMode::Dark || (mode_ == ThemeMode::System &&
         qobject_cast<QGuiApplication*>(QCoreApplication::instance()) &&
@@ -54,8 +74,15 @@ void KeefiTheme::setMode(ThemeMode value) {
     if (mode_ == value) return;
     mode_ = value; apply();
 }
+void KeefiTheme::setHighContrast(bool enabled) {
+    if (highContrast_ == enabled) return;
+    highContrast_ = enabled;
+    if (settings_) settings_->setValue(contrastKey, enabled);
+    apply();
+}
 void KeefiTheme::setSettings(QSettings* value) {
     settings_ = value;
+    highContrast_ = value && value->value(contrastKey, false).toBool();
     const auto stored = value ? value->value(preferenceKey).toString() : QString();
     const auto next = stored == "light" ? ThemeMode::Light : stored == "dark" ? ThemeMode::Dark : ThemeMode::System;
     mode_ = next; apply();
@@ -89,14 +116,18 @@ QPalette KeefiTheme::palette() {
     for (const auto role:{QPalette::WindowText,QPalette::Text,QPalette::ButtonText}) {
         result.setColor(role,c.text); result.setColor(QPalette::Disabled,role,c.text3);
     }
-    result.setColor(QPalette::Highlight,c.surface); result.setColor(QPalette::HighlightedText,c.text);
+    const bool high = instance()->highContrast();
+    result.setColor(QPalette::Highlight,high ? c.text : c.surface);
+    result.setColor(QPalette::HighlightedText,high ? c.bg : c.text);
     result.setColor(QPalette::Link,c.accentText); result.setColor(QPalette::LinkVisited,c.text2);
     result.setColor(QPalette::ToolTipBase,c.text); result.setColor(QPalette::ToolTipText,c.bg);
     return result;
 }
 QString themeStyle(QString source) {
     const auto& c=themeColors();
-    const QHash<QString,QColor> colors{{"bg",c.bg},{"surface",c.surface},{"rule",c.rule},{"grid",c.grid},
+    const auto primaryFocus = KeefiTheme::contrast(c.accent, c.text) >= 3.0
+        ? c.accent : KeefiTheme::blend(c.accent, c.bg, 0.4);
+    const QHash<QString,QColor> colors{{"primaryFocus",primaryFocus},{"bg",c.bg},{"surface",c.surface},{"rule",c.rule},{"grid",c.grid},
         {"text",c.text},{"text2",c.text2},{"text3",c.text3},{"accent",c.accent},{"accentText",c.accentText},
         {"up",c.up},{"upText",c.upText},{"down",c.down},{"downText",c.downText},
         {"koreanDown",c.koreanDown},{"koreanDownText",c.koreanDownText},{"field",c.field},{"input",c.input},{"danger",c.danger},
@@ -116,8 +147,17 @@ void bindThemePresentation(QWidget* target, std::function<void()> refresh) {
     if(refresh)refresh();
 }
 void setThemeStyle(QWidget* target, const QString& source) {
-    target->setProperty("keefiThemeTemplate",source);
-    target->setStyleSheet(themeStyle(source));
+    QString styled = source;
+    // Widget-local rules outrank the window theme. Keep compact links and
+    // icon-only controls keyboard-visible when their own style removes borders.
+    if (!source.contains(":focus")) {
+        if (source.contains("QPushButton"))
+            styled += QStringLiteral("\nQPushButton:focus { border: 2px solid ${accent}; }");
+        if (source.contains("QToolButton"))
+            styled += QStringLiteral("\nQToolButton:focus { border: 2px solid ${accent}; }");
+    }
+    target->setProperty("keefiThemeTemplate",styled);
+    target->setStyleSheet(themeStyle(styled));
     if(target->property("keefiThemeTemplateBound").toBool())return;
     target->setProperty("keefiThemeTemplateBound",true);
     QObject::connect(KeefiTheme::instance(),&KeefiTheme::changed,target,[target]{
@@ -156,8 +196,9 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QPushButton[disclose="true"]:hover { border-color: ${field}; }
         QLabel[detailBlock="true"] { border-top: 1px solid ${surface}; padding-top: 8px; color: ${text2}; }
         QWidget#headerTabs { background: transparent; border: 0; }
-        QPushButton[headerTab="true"] { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 7px 18px; color: ${text3}; font-weight: 600; }
-        QPushButton[headerTab="true"][compactHeader="true"] { padding: 7px 12px; }
+        QPushButton[headerTab="true"] { background: transparent; border: 2px solid transparent; border-radius: 0; padding: 6px 16px; color: ${text3}; font-weight: 600; }
+        QPushButton[headerTab="true"][compactHeader="true"] { padding: 6px 10px; }
+        QPushButton[headerTab="true"][tightHeader="true"] { padding: 6px 4px; }
         QPushButton[headerTab="true"]:hover { background: ${surface}; color: ${text}; }
         QPushButton[headerTab="true"]:checked { background: transparent; border-bottom-color: ${accent}; color: ${text}; }
         QPushButton { background: ${surface}; border: 1px solid ${rule}; padding: 8px 16px; border-radius: 10px; }
@@ -166,7 +207,13 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QPushButton[compact="true"] { padding: 6px 12px; }
         QPushButton[primary="true"] { background: ${text}; color: ${bg}; border-color: ${text}; font-weight: 700; }
         QPushButton[primary="true"]:hover { background: ${text2}; color: ${bg}; }
-        QPushButton:disabled { color: ${text3}; background: ${surface}; border-color: ${surface}; }
+        QPushButton:pressed, QToolButton:pressed { background: ${rule}; color: ${text}; }
+        QPushButton:focus, QToolButton:focus, QPushButton[disclose="true"]:focus {
+            border: 2px solid ${accent}; }
+        QPushButton[primary="true"]:focus { border: 2px solid ${primaryFocus}; }
+        QPushButton:disabled, QPushButton[primary="true"]:disabled, QPushButton[danger="true"]:disabled,
+        QToolButton:disabled { color: ${text3}; background: ${surface}; border: 1px dotted ${field}; }
+        QPushButton[busy="true"]:disabled { color: ${text2}; border: 1px dashed ${field}; }
         QPushButton[pill="true"] { background: ${surface}; border: 1px solid ${rule}; border-radius: 12px; padding: 5px 14px; min-height: 18px; font-size: ${Caption12Px}px; color: ${text2}; }
         QPushButton[pill="true"][tone="warn"] { color: ${accentText}; border-color: ${rule}; }
         QPushButton[pill="true"][tone="info"] { color: ${text2}; border-color: ${rule}; }
@@ -177,12 +224,17 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QComboBox { background: ${input}; border: 1px solid ${field}; border-radius: 10px; }
         QLineEdit:focus, QComboBox:focus { border-color: ${accent}; }
         QLineEdit:disabled, QComboBox:disabled { color: ${text3}; }
+        QLineEdit[error="true"] { border-color: ${danger}; }
+        QPlainTextEdit:focus, QTextEdit:focus, QDateEdit:focus, QSpinBox:focus,
+        QTreeView:focus, QTableView:focus, QListView:focus { border: 1px solid ${accent}; }
+        QCheckBox::indicator:focus { border: 2px solid ${accent}; }
         QTreeView, QTableView, QListView { background: ${input}; border: 1px solid ${rule}; border-radius: 16px; padding: 6px; outline: 0;
             selection-background-color: ${surface}; selection-color: ${text}; }
         QListView::item { padding: 10px 8px; border-radius: 10px; }
         QListView::item:selected { background: ${surface}; color: ${text}; }
         QHeaderView { background: transparent; border: 0; }
         QHeaderView::section { background: ${input}; color: ${text3}; border: 0; padding: 6px 10px; font-size: ${Caption12Px}px; }
+        QTableCornerButton::section { background: ${input}; border: 0; }
         QTabWidget::pane { border: 0; }
         QSplitter::handle { background: transparent; width: 14px; }
         QScrollArea { border: 0; }
@@ -213,15 +265,19 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QDialog#optionsDialog QPushButton#optionEraseVault:disabled {
             color: ${text3}; border-color: ${rule}; background: ${surface};
         }
+        QDialog#recordTransferDialog QToolButton[secretReveal="true"],
         QDialog#vaultDialog QToolButton[secretReveal="true"],
         QDialog#accountDialog QToolButton[secretReveal="true"] {
             background: ${surface}; color: ${text2}; border: 1px solid ${rule};
             border-radius: 8px; padding: 0 10px; font-family: ${bodyFamily}; font-size: ${Body15Px}px;
         }
+        QDialog#recordTransferDialog QToolButton[secretReveal="true"]:hover,
         QDialog#vaultDialog QToolButton[secretReveal="true"]:hover,
         QDialog#accountDialog QToolButton[secretReveal="true"]:hover { border-color: ${field}; }
+        QDialog#recordTransferDialog QToolButton[secretReveal="true"]:focus,
         QDialog#vaultDialog QToolButton[secretReveal="true"]:focus,
         QDialog#accountDialog QToolButton[secretReveal="true"]:focus { border-color: ${accent}; }
+        QDialog#recordTransferDialog QToolButton[secretReveal="true"]:disabled,
         QDialog#vaultDialog QToolButton[secretReveal="true"]:disabled,
         QDialog#accountDialog QToolButton[secretReveal="true"]:disabled { color: ${text3}; }
         QDialog#recordTransferDialog QTabBar::tab {
@@ -237,8 +293,9 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QPushButton#openOptions { padding: 0; border-radius: 8px; background: transparent; border: 0; }
         QPushButton#trustPill { background: transparent; border: 0; border-radius: 0; padding: 5px 8px; }
         QLabel#buildBadge { border: 0; padding: 0; }
-        QPushButton[danger="true"] { color: ${danger}; border-color: ${danger}; }
+        QPushButton[danger="true"]:enabled, QPushButton[tone="error"]:enabled { color: ${danger}; border-color: ${danger}; }
         QPushButton[danger="true"]:hover { background: ${surface}; border-color: ${danger}; }
+        QPushButton[danger="true"]:enabled:focus, QPushButton[tone="error"]:enabled:focus { border-color: ${accent}; }
         QFrame[spotlight="true"], QFrame#marketMapCard { background: ${bg}; border: 0; border-top: 1px solid ${rule}; border-radius: 0; }
         QFrame#marketMapCard { padding: 0; }
         QTableWidget#exploreMarkets { background: ${bg}; border: 0; border-top: 1px solid ${rule}; border-radius: 0; padding: 0; }
@@ -263,6 +320,11 @@ QString KeefiTheme::localStyleSheet(const QObject* movementContext) {
         QWidget#themeSwitch { border: 1px solid ${rule}; border-radius: 8px; }
         QPushButton[themeChoice="true"] { background: transparent; color: ${text3}; border: 0; border-radius: 8px; padding: 4px 10px; }
         QPushButton[themeChoice="true"]:checked { background: ${text}; color: ${bg}; }
+        QPushButton[themeChoice="true"]:focus, QPushButton[headerTab="true"]:focus,
+        QPushButton#openOptions:focus, QPushButton#trustPill:focus, QPushButton[pill="true"]:focus,
+        QPushButton[chip]:focus, QPushButton[spotlightMode="true"]:focus,
+        QPushButton[spotlightIcon="true"]:focus { border: 2px solid ${accent}; }
+        QPushButton[themeChoice="true"]:checked:focus { border-color: ${primaryFocus}; }
 
     )");
     source.replace("${movementUp}",MovementColorPolicy::colorFor(movementContext,MovementDirection::Up).name());

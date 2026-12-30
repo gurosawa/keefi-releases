@@ -14,6 +14,7 @@
 #include "keefi/AssetShareCard.h"
 #include <functional>
 
+class QAction;
 class QSettings;
 class QPaintEvent;
 class QCheckBox;
@@ -190,14 +191,18 @@ class LocalWindow final : public QMainWindow {
     void hideEvent(QHideEvent*) override;
 
   private:
-    void openVaultDialog(int mode, std::function<void()> afterSuccess = {}, QDialog* owner = nullptr);
+    void openVaultDialog(int mode, std::function<void()> afterSuccess = {}, QDialog* owner = nullptr,
+                         const QString& purpose = {});
     void initializeWorkbenchOnce();
     void leaveVaultGate(bool publicOnly);
     void prepareUnlockedPortfolio();
     void openAccountDialog(bool replacement, const QString& chartIdentity = {}, qint64 chartInterval = 0);
     void openChartBrokerConnection(const QString& identity, qint64 interval);
     void returnToBrokerChart(const QString& identity, qint64 interval, const QString& connectionId);
+    void renameSelectedAccount();
     void removeSelectedAccount();
+    void openAccountMenu(QWidget* anchor);
+    void updateConnectionRows();
     void confirmEraseVault(); // "정말 지우겠습니까?" then Vault::erase; reached from 옵션 · 보안.
     void refreshSelection();
     void refreshAccountList();
@@ -321,6 +326,9 @@ class LocalWindow final : public QMainWindow {
     QLabel* vaultStatus_ = nullptr;
     QLabel* platformStatus_ = nullptr;
     QLabel* emptyState_ = nullptr;
+    QLabel* emptyHint_ = nullptr;
+    QWidget* accountIntro_ = nullptr;
+    QWidget* accountHeading_ = nullptr;
     QLabel* accountDetails_ = nullptr;
     QLabel* feedback_ = nullptr;
     QListView* accountList_ = nullptr;
@@ -340,8 +348,11 @@ class LocalWindow final : public QMainWindow {
     QPushButton* lockVault_ = nullptr;
     QPushButton* changePassword_ = nullptr;
     QPushButton* addAccount_ = nullptr;
-    QPushButton* replaceAccount_ = nullptr;
-    QPushButton* removeAccount_ = nullptr;
+    QMenu* accountMenu_ = nullptr;
+    QAction* renameAccount_ = nullptr;
+    QAction* replaceAccount_ = nullptr;
+    QAction* diagnoseAccount_ = nullptr;
+    QAction* removeAccount_ = nullptr;
 
     QCheckBox* background_ = nullptr;
     QCheckBox* keepAwake_ = nullptr;

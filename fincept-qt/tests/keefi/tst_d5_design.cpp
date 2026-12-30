@@ -1,3 +1,6 @@
+#include <QMessageBox>
+#include <QAction>
+#include <QMenu>
 #include "keefi/AccountModel.h"
 #include "keefi/BackgroundTray.h"
 #include "keefi/KeefiFonts.h"
@@ -99,20 +102,45 @@ class D5DesignTest final : public QObject {
   QCOMPARE(time->font().family(),KeefiFonts::bodyFamily());QCOMPARE(time->font().pixelSize(),12);
   auto* pages=window.findChild<QTabWidget*>("portfolioPages");auto* connections=window.findChild<QScrollArea*>("connectionsPage");QVERIFY(pages);QVERIFY(connections);pages->setCurrentWidget(connections);
   QVERIFY2(connections->findChild<QWidget*>("avatarBadge")==nullptr,"Connections use service names without an initial avatar");
-  auto* more=window.findChild<QPushButton*>("accountMoreToggle");QVERIFY(more);more->setChecked(true);
+  auto* more=window.findChild<QAction*>("accountMoreToggle");QVERIFY(more);more->setChecked(true);
   auto* detail=window.findChild<QLabel*>("accountDetails");QVERIFY(detail);QTextDocument doc;doc.setHtml(detail->text());const auto plain=doc.toPlainText();QVERIFY(!plain.isEmpty());
   detail->setSelection(0,plain.size());QCOMPARE(QString(detail->selectedText()).replace(QChar::LineSeparator,'\n'),plain);
   detail->setSelection(0,0);
   QTest::qWait(20);
+  auto* accountList = connections->findChild<QListView*>("accountList");
+  QVERIFY(accountList);
+  const auto index = accountList->model()->index(0, 0);
+  QVERIFY(index.isValid());
+  const auto checkRowActions = [&] {
+   auto* row = accountList->indexWidget(index);
+   QVERIFY(row);
+   for (auto* name : {"connectionRowAction", "connectionRowMenu"}) {
+    auto* button = row->findChild<QPushButton*>(name);
+    QVERIFY(button && button->isVisible());
+    QTRY_COMPARE_WITH_TIMEOUT(button->visibleRegion().boundingRect(), button->rect(), 1000);
+    const auto bounds = accountList->visualRect(index).intersected(accountList->viewport()->rect());
+    const QRect rect(button->mapTo(accountList->viewport(), QPoint()), button->size());
+    QVERIFY2(bounds.contains(rect), qPrintable(QString("%1 outside visible row at width %2: x=%3..%4 (row %5..%6)")
+       .arg(name).arg(window.width()).arg(rect.left()).arg(rect.right()).arg(bounds.left()).arg(bounds.right())));
+    QCOMPARE(accountList->viewport()->childAt(rect.center()), button);
+   }
+  };
+  for (const int width : {1440, 720, 1100}) {
+   window.resize(width, 760);
+   QTRY_VERIFY(accountList->isVisible() && !accountList->visualRect(index).isEmpty());
+   QCoreApplication::processEvents();
+   checkRowActions();
+  }
   for(auto* control:connections->findChildren<QPushButton*>())if(control->isVisibleTo(connections))QVERIFY2(control->height()>=28,qPrintable(control->objectName()));
   for(auto* control:connections->findChildren<SegmentedComboBox*>())if(control->isVisibleTo(connections))for(const auto& rect:control->segmentRects())if(!rect.isEmpty())QVERIFY(rect.height()>=28);
   const auto out=qEnvironmentVariable("KEEFI_D5_RENDER_DIR");if(!out.isEmpty()){
    QDir().mkpath(out);for(auto mode:{ThemeMode::Light,ThemeMode::Dark}){KeefiTheme::instance()->setMode(mode);for(int width:{1440,720}){
     window.resize(width,1050);QTest::qWait(40);const auto prefix=out+"/connections-"+(mode==ThemeMode::Light?"light":"dark")+"-"+QString::number(width);
+    checkRowActions();
     for(auto* control:connections->findChildren<QPushButton*>())if(control->isVisibleTo(connections))QVERIFY2(control->height()>=28,qPrintable(control->objectName()));
     for(auto* control:connections->findChildren<SegmentedComboBox*>())if(control->isVisibleTo(connections))for(const auto& rect:control->segmentRects())if(!rect.isEmpty())QVERIFY(rect.height()>=28);
-    QVERIFY(window.grab().save(prefix+".png"));if(width==720){auto* list=window.findChild<QListView*>("accountList");QVERIFY(list);const auto index=list->model()->index(0,0);
-     QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(index).center());QTest::qWait(30);
+    QVERIFY(window.grab().save(prefix+".png"));if(width==720){
+     QTest::mouseClick(accountList->viewport(),Qt::LeftButton,Qt::NoModifier,accountList->visualRect(index).center());QTest::qWait(30);
      for(auto* control:connections->findChildren<QPushButton*>())if(control->isVisibleTo(connections))QVERIFY2(control->height()>=28,qPrintable(control->objectName()));
      QVERIFY(window.grab().save(prefix+"-detail.png"));window.findChild<QPushButton*>("connectionDetailBack")->click();}
    }}
@@ -153,16 +181,26 @@ class D5DesignTest final : public QObject {
   auto* state = window.findChild<QLabel*>("connectionReadState");
   auto* lastSuccess = window.findChild<QLabel*>("connectionReadTime");
   auto* refresh = window.findChild<QPushButton*>("refreshSelectedConnection");
-  auto* diagnostics = window.findChild<QPushButton*>("accountMoreToggle");
+  auto* diagnostics = window.findChild<QPushButton*>("accountMenuButton");
   auto* holdings = window.findChild<QPushButton*>("connectionAssets");
   auto* title = window.findChild<QLabel*>("accountTitle");
   QVERIFY(list && header && state && lastSuccess && refresh && diagnostics && holdings && title);
-  auto* remove = window.findChild<QPushButton*>("removeAccount");
+  auto* remove = window.findChild<QAction*>("removeAccount");
   QVERIFY(remove && remove->isVisible() && remove->isEnabled());
-  QCOMPARE(remove->palette().color(QPalette::ButtonText), themeColors().danger);
-  const auto buttonImage = remove->grab().toImage();
+  auto* menu = window.findChild<QMenu*>("accountActionsMenu");
+  QVERIFY(menu && menu->actions().contains(remove));
+  QVERIFY(remove->property("tone") == "error");
+  remove->trigger();
+  auto* confirmation = window.findChild<QMessageBox*>("removeAccountConfirmation");
+  QVERIFY(confirmation);
+  auto* destructive = confirmation->findChild<QPushButton*>("confirmRemoveAccount");
+  QVERIFY(destructive && confirmation->defaultButton() != destructive);
+  QVERIFY(confirmation->defaultButton() == confirmation->escapeButton());
+  QCOMPARE(destructive->palette().color(QPalette::ButtonText), themeColors().danger);
+  const auto buttonImage = destructive->grab().toImage();
   QCOMPARE(buttonImage.pixelColor(qRound(5 * buttonImage.devicePixelRatio()), buttonImage.height() / 2),
            themeColors().bg);
+  confirmation->reject();
   QTRY_VERIFY_WITH_TIMEOUT(http.pendingToken != 0, 5000);
   QTRY_COMPARE(state->text(), QStringLiteral("첫 조회 중"));
   const auto controls = std::array<QWidget*, 6>{title, state, lastSuccess, refresh, diagnostics, holdings};

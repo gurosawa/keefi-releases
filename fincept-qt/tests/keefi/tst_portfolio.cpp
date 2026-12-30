@@ -5,6 +5,9 @@
 #include "keefi/PublicKrwPrices.h"
 #include "keefi/PublicQuoteStream.h"
 #include "keefi/BrokerTradingController.h"
+#include "keefi/FundFlowCollector.h"
+#include "keefi/FuturesTradingController.h"
+#include "fixtures/PortfolioWires.h"
 #include "fixtures/TossResponses.h"
 #include "fixtures/SuspendedBrokerVault.h"
 #include "fixtures/BinanceUsdmResponses.h"
@@ -21,6 +24,7 @@
 #include "keefi/SolanaReadRpc.h"
 #include "keefi/Vault.h"
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QPushButton>
 #include <QJsonArray>
@@ -28,82 +32,22 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTest>
 #include <QTimer>
 #include <QPointer>
 #include <QSignalSpy>
 #include <QUrlQuery>
+#include <algorithm>
+#include <optional>
 #include <vector>
 using namespace keefi;
+using keefi::test::AccountTransport;
+using keefi::test::FuturesReadTransport;
+using keefi::test::PublicPriceTransport;
+using keefi::test::binance;
+using keefi::test::Password;
 namespace {
-const QString Password="Fake Portfolio Password! 2026";
-class AccountTransport final:public TradingTransport {
-public:
-    QList<Operation> sent;bool fail=false,hold=false;quint64 pending=0;HttpResult answer;
-    QJsonArray balances{QJsonObject{{"asset","BTC"},{"free","0.125"},{"locked","0.025"}}};
-    void abort()override{}
-    void send(quint64 token,const RequestSpec& r)override{
-        sent.append(r.operation);QVERIFY(!isMutation(r.operation));QVERIFY(r.operation==Operation::Time||r.operation==Operation::Account);
-        answer={};answer.status=fail?503:200;
-        if(r.operation==Operation::Time)answer.body=QJsonDocument(QJsonObject{{"serverTime",QString::number(QDateTime::currentMSecsSinceEpoch())}}).toJson();
-        else answer.body=QJsonDocument(QJsonObject{{"canTrade",true},{"accountType","SPOT"},{"balances",balances}}).toJson();
-        pending=token;if(!hold)QTimer::singleShot(1,this,[this,token,response=answer]{emit finished(token,response);});
-    }
-};
-class FuturesReadTransport final:public TradingTransport {
-public:
-    bool hold=false,zeroBalances=false;
-    void abort()override{}
-    void send(quint64 token,const RequestSpec& request)override{
-        QVERIFY(!isMutation(request.operation));
-        auto response=keefi::test::usdmResponse(request);
-        if(zeroBalances&&request.operation==Operation::Account){
-            auto object=QJsonDocument::fromJson(response.body).object();auto assets=object["assets"].toArray();
-            for(qsizetype i=0;i<assets.size();++i){auto row=assets[i].toObject();row["walletBalance"]="0";row["marginBalance"]="0";row["availableBalance"]="0";row["unrealizedProfit"]="0";assets[i]=row;}
-            object["assets"]=assets;response=keefi::test::usdmJson(object);
-        }
-        if(zeroBalances&&request.operation==Operation::Positions)response=keefi::test::usdmJson(QJsonArray{});
-        if(!hold)QTimer::singleShot(1,this,[this,token,response]{emit finished(token,response);});
-    }
-};
-class PublicPriceTransport final:public TradingTransport {
-public:
-    int calls=0;bool stale=false,holdQuote=false;int status=200;quint64 heldToken=0;HttpResult held;
-    QStringList markets{"KRW-USDT"},binanceAssets;QSet<QString> staleMarkets;QString fault;
-    std::function<void(Operation,HttpResult&)> transform;
-    void abort()override{}
-    void send(quint64 token,const RequestSpec& request)override{
-        QVERIFY(!request.authenticated);QVERIFY(request.headers.isEmpty());QVERIFY(NetworkTradingTransport::allowed(request));++calls;
-        if(request.url.host()=="api.binance.com"&&request.operation==Operation::Markets){
-            QJsonArray symbols;
-            for(const auto& asset:binanceAssets)symbols.append(QJsonObject{{"symbol",asset+"USDT"},{"baseAsset",asset},
-                {"quoteAsset","USDT"},{"status","TRADING"},{"isSpotTradingAllowed",true}});
-            HttpResult response;response.status=200;response.body=QJsonDocument(QJsonObject{{"symbols",symbols}}).toJson();
-            QTimer::singleShot(1,this,[this,token,response]{emit finished(token,response);});return;
-        }
-        const auto now=QDateTime::currentMSecsSinceEpoch();
-        QJsonArray rows;
-        const auto requested=request.operation==Operation::Markets?markets:QUrlQuery(request.url).queryItemValue("markets").split(',');
-        for(const auto& market:requested)rows.append(request.operation==Operation::Markets?QJsonObject{{"market",market}}:
-            QJsonObject{{"market",market},{"trade_price","1400"},{"timestamp",QString::number(stale||staleMarkets.contains(market)?now-600000:now)}});
-        if(request.operation==Operation::Quote&&!rows.isEmpty()){
-            if(fault=="missing")rows.removeLast();
-            else if(fault=="duplicate")rows.append(rows.first());
-            else if(!fault.isEmpty()){
-                auto row=rows.last().toObject();
-                if(fault=="invalid-price")row["trade_price"]="invalid";
-                if(fault=="future-time")row["timestamp"]=QString::number(now+60000);
-                if(fault=="unexpected-market")row["market"]="KRW-UNREQUESTED";
-                rows[rows.size()-1]=row;
-            }
-        }
-        auto response=keefi::test::usdmJson(rows);
-        if(request.operation==Operation::Quote){response.status=status;if(status==429){response.headers["Retry-After"]="90";response.body="FAKE_PRIVATE_ERROR_MUST_NOT_BE_SHOWN";}
-            if(holdQuote){heldToken=token;held=response;return;}}
-        if(transform)transform(request.operation,response);
-        QTimer::singleShot(1,this,[this,token,response]{emit finished(token,response);});
-    }
-};
 class OfflinePublicSocket final:public PublicTickerSocket {
 public:
     void open(const QUrl&)override{}
@@ -174,7 +118,6 @@ public:
         if(!hold)QTimer::singleShot(1,this,[this,n,result=response]{emit finished(n,result);});
     }
 };
-AccountRecord binance(QString alias){AccountRecord a;a.provider="binance";a.alias=alias;a.environment="live";a.market="spot";a.currency="USDT";return a;}
 class LifecycleTransport final:public TradingTransport {
 public:
     QString provider,market;QList<Operation> sent;quint64 generation=0;
@@ -1196,6 +1139,96 @@ private slots:
         stream.stop();QVERIFY(sent>=2);QCOMPARE(delivered.first().price,QString("1401"));
         QVERIFY(delivered.first().evidence.sourceTimeMs<=QDateTime::currentMSecsSinceEpoch());
         prices.clear();
+    }
+    void aNewerReplyDoesNotHideLivePrices(){
+        // A finished day may need the older one of the two, so both are passed on. Asking again shows the newer one.
+        PublicPriceTransport transport;transport.markets={"KRW-USDT"};transport.holdQuote=true;PublicKrwPrices prices(&transport);
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
+        AssetSnapshot snapshot;AssetComponent cash;cash.asset="USDT";cash.quantity="1";snapshot.components={cash};
+        QStringList seen;connect(&prices,&PublicKrwPrices::completed,this,[&](const auto& quotes){for(const auto& quote:quotes)seen<<quote.price;});
+        const auto live=[&](const QString& price,qint64 at){prices.setPublicQuotes({{"USDT","KRW",price,{"업비트 공식 KRW 현재가",
+            "wss://api.upbit.com/websocket/v1","public:upbit:KRW-USDT",at,now(),true}}},transport.markets);};
+        const auto reply=[&](const QString& price,qint64 at){
+            transport.held.body=QJsonDocument(QJsonArray{QJsonObject{{"market","KRW-USDT"},{"timestamp",QString::number(at)},{"trade_price",price}}}).toJson();
+            emit transport.finished(std::exchange(transport.heldToken,0),transport.held);};
+        const auto shown=[&]{seen.clear();prices.refresh({snapshot});return QTest::qWaitFor([&]{return !prices.busy();},2000)&&transport.heldToken==0?seen:QStringList{"asked"};};
+        prices.setPublicQuotes({},transport.markets);prices.refresh({snapshot});QTRY_VERIFY_WITH_TIMEOUT(transport.heldToken>0,1000);
+        const auto soon=now()+250;live("1404",soon);QVERIFY(seen.isEmpty()); // Not yet its time.
+        reply("1405",soon+50);QCOMPARE(seen,QStringList{"1405"});
+        QTRY_VERIFY_WITH_TIMEOUT(seen.contains("1404")&&!prices.busy()&&now()>soon+50,2000);const int calls=transport.calls;
+        QCOMPARE(shown().last(),QString("1405"));live("1406",now());QCOMPARE(seen.last(),QString("1406"));
+        QCOMPARE(shown().last(),QString("1406"));
+        // Of two prices at one instant the stream names the later one last.
+        const auto instant=now();live("1407",instant);live("1408",instant);QCOMPARE(seen.last(),QString("1408"));
+        QCOMPARE(shown().last(),QString("1408"));QCOMPARE(transport.calls,calls);
+        // The next price may be faster than the timer of one whose time has come. Neither is lost or passed on twice.
+        auto ripe=now()+20;live("1409",ripe);QThread::msleep(40);seen.clear();live("1410",now());
+        QCOMPARE(seen,(QStringList{"1409","1410"}));
+        ripe=now()+20;live("1411",ripe);QThread::msleep(40);seen.clear();live("1411",ripe);QCOMPARE(seen,QStringList{"1411"});
+    }
+    void aRoundEndsWithWhatTheStreamBroughtMeanwhile_data(){
+        QTest::addColumn<int>("status");QTest::newRow("answered")<<200;QTest::newRow("refused")<<503;
+    }
+    void aRoundEndsWithWhatTheStreamBroughtMeanwhile(){
+        // One price is known while another one is asked for. The end of the round names both of them once more.
+        QFETCH(int,status);PublicPriceTransport transport;transport.markets={"KRW-USDT","KRW-BTC"};transport.holdQuote=true;PublicKrwPrices prices(&transport);
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};const auto instant=now();
+        AssetSnapshot snapshot;for(const auto* asset:{"USDT","BTC"}){AssetComponent held;held.asset=asset;held.quantity="1";snapshot.components.append(held);}
+        QMap<QString,QString> last;connect(&prices,&PublicKrwPrices::completed,this,[&](const auto& quotes){for(const auto& quote:quotes)last[quote.baseAsset]=quote.price;});
+        const auto live=[&](const QString& price){prices.setPublicQuotes({{"USDT","KRW",price,{"업비트 공식 KRW 현재가",
+            "wss://api.upbit.com/websocket/v1","public:upbit:KRW-USDT",instant,now(),true}}},transport.markets);};
+        live("1400");prices.refresh({snapshot});QTRY_VERIFY_WITH_TIMEOUT(transport.heldToken>0,1000);
+        QVERIFY(transport.held.body.contains("KRW-BTC")&&!transport.held.body.contains("KRW-USDT"));QCOMPARE(last.value("USDT"),QString("1400"));
+        // Two trades of one order share their time.
+        live("1405");QCOMPARE(last.value("USDT"),QString("1405"));
+        transport.held.status=status;emit transport.finished(transport.heldToken,transport.held);
+        QTRY_VERIFY_WITH_TIMEOUT(!prices.busy(),1000);QCOMPARE(last.value("USDT"),QString("1405"));QCOMPARE(last.contains("BTC"),status==200);
+    }
+    void twoRepliesOfOneInstantNeedANewerPrice(){
+        PublicPriceTransport transport;transport.markets={"KRW-USDT"};PublicKrwPrices prices(&transport);
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};const auto at=now()-5000;QString price="1400";qint64 time=at;
+        transport.transform=[&](Operation operation,HttpResult& response){if(operation!=Operation::Quote)return;
+            response.body=QJsonDocument(QJsonArray{QJsonObject{{"market","KRW-USDT"},{"timestamp",QString::number(time)},{"trade_price",price}}}).toJson();};
+        AssetSnapshot snapshot;AssetComponent cash;cash.asset="USDT";cash.quantity="1";snapshot.components={cash};
+        const auto ask=[&]{prices.refresh({snapshot});return QTest::qWaitFor([&]{return !prices.busy();},2000);};
+        prices.setPublicQuotes({},transport.markets);QVERIFY(ask());price="1401";QVERIFY(ask());
+        QCOMPARE(prices.report().failure,PublicPriceFailure::Quote);
+        QStringList seen;connect(&prices,&PublicKrwPrices::completed,this,[&](const auto& quotes){for(const auto& quote:quotes)seen<<quote.price;});
+        const auto live=[&](const QString& value,qint64 when){prices.setPublicQuotes({{"USDT","KRW",value,{"업비트 공식 KRW 현재가",
+            "wss://api.upbit.com/websocket/v1","public:upbit:KRW-USDT",when,now(),true}}},transport.markets);};
+        // What was there before the dispute stands. One side of it does not, not even from the stream.
+        live("1399",at-1);QCOMPARE(seen,QStringList{"1399"});live("1401",at);QCOMPARE(seen,QStringList{"1399"});
+        const int calls=transport.calls;price="1402";time=at+1;QVERIFY(ask());QCOMPARE(transport.calls,calls+1);QCOMPARE(seen.last(),QString("1402"));
+        live("1403",at+2);QCOMPARE(seen.last(),QString("1403"));QVERIFY(ask());QCOMPARE(transport.calls,calls+1);
+    }
+    void savedPricesGiveWayToCurrentOnes(){
+        QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));
+        QVERIFY(vault.addAccount(binance("fake saved prices"),{{"api_key","FakeSavedKey1234567"},{"secret","FakeSavedSecret1234567"}},StorageMode::EncryptedVault));
+        AccountTransport transport;transport.balances={QJsonObject{{"asset","USDT"},{"free","1"},{"locked","0"}}};
+        PortfolioController::Factories f;f.trading=[&](const AccountRecord&){return &transport;};f.prices=[]{return new PublicPriceTransport;};
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
+        auto portfolio=std::make_unique<PortfolioController>(vault,nullptr,f);portfolio->setAutomaticRefresh(true);
+        QTRY_VERIFY_WITH_TIMEOUT(portfolio->quotes().size()==1&&portfolio->checkpointRecords()==PortfolioController::RecordCheckpoint::Ready,4000);
+        portfolio->setAutomaticRefresh(false);const auto read=portfolio->quotes().first();
+        const auto priced=[&](const QString& price,qint64 at){auto quote=read;quote.price=price;quote.evidence.sourceTimeMs=quote.evidence.receivedAtMs=at;return quote;};
+        const auto shown=[&]{return portfolio->quotes().size()==1?portfolio->quotes().first().price:QString{};};
+        const auto reopen=[&]{portfolio.reset();portfolio=std::make_unique<PortfolioController>(vault,nullptr,f);
+            portfolio->setAutomaticRefresh(true);portfolio->setAutomaticRefresh(false);}; // Loads at once and asks later.
+        // The clock was an hour ahead when this one was saved. It must not stand for the next hour.
+        QVERIFY(portfolio->latestLedger()->replaceLatest(portfolio->snapshots(),{priced("9999",now()+3600000)}));
+        reopen();QCOMPARE(shown(),QString("9999"));
+        portfolio->setPublicPrices({priced("1500",now())},{"KRW-USDT"});QCOMPARE(shown(),QString("1500"));
+        // A clock that differs by less keeps the order of the source.
+        const auto ahead=now()+1500;
+        QVERIFY(portfolio->latestLedger()->replaceLatest(portfolio->snapshots(),{priced("1501",ahead)}));
+        reopen();QCOMPARE(shown(),QString("1501"));portfolio->setPublicPrices({priced("1500",now())},{"KRW-USDT"});QCOMPARE(shown(),QString("1501"));
+        // The history holds many prices of a market, in whatever order. So may the other file.
+        const auto file=portfolio->latestLedger()->filePath();const auto at=now()-10000;
+        QVERIFY(portfolio->latestLedger()->replaceLatest(portfolio->snapshots(),{priced("1504",at+2000),priced("1502",at)}));
+        const auto accounts=portfolio->snapshots();reopen();QCOMPARE(shown(),QString("1504"));
+        QVERIFY(portfolio->historyLedger()->open(true)&&
+            portfolio->historyLedger()->append(accounts,{},{priced("1503",at+2000),priced("1502",at)}));
+        portfolio.reset();QVERIFY(QFile::remove(file));reopen();QCOMPARE(shown(),QString("1503"));
     }
     void publicPricesCoalesceAndLockRejectsLateReply(){
         QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));

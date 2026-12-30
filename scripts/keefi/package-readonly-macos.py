@@ -133,8 +133,11 @@ def package(raw, qt, patch_build, dest):
         run(launch / "Contents/MacOS/KEEFI", "--profile-dir", work / "clean-profile", "--smoke-report", report,
             env=dict(env, QT_QPA_PLATFORM="cocoa"), timeout=60)
         smoke = json.loads(report.read_text())
-        require(smoke["application_version"] == version and smoke["security_ready"] and smoke["visible"]
-                and smoke["startup_vault_gate_visible"] and smoke["build_channel"] == "production", "Startup failed")
+        expected = {"application": "KEEFI", "application_version": version, "build_channel": "production",
+                    "process_hardened": True, "read_only_build": True, "security_ready": True, "visible": True,
+                    "startup_vault_gate_visible": True, "account_count": 0, "vault_exists": False,
+                    "vault_unlocked": False}
+        require(all(smoke.get(k) == v for k, v in expected.items()), "Startup failed")
         sha = hashlib.sha256(archive.read_bytes()).hexdigest()
         archive.replace(dest / exe_name)
         (dest / (exe_name + ".sha256")).write_text(f"{sha}  {exe_name}\n")

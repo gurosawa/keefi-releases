@@ -11,6 +11,22 @@ namespace {
 bool knownBy(const AssetEvidence& e, qint64 timeMs) { return e.receivedAtMs <= timeMs && e.sourceTimeMs <= timeMs; }
 } // namespace
 
+std::optional<ReadSpan> readSpan(const AssetSnapshot& row) {
+    ReadSpan span{row.timeMs, row.timeMs};
+    const auto include = [&span](const AssetEvidence& e) {
+        if (!e.complete || e.receivedAtMs <= 0) return false;
+        for (const auto at : {e.receivedAtMs, e.sourceTimeMs}) {
+            if (at <= 0) continue; // The exchange gave no time of its own.
+            span.first = qMin(span.first, at);
+            span.last = qMax(span.last, at);
+        }
+        return true;
+    };
+    if (!row.balanceComplete || !include(row.evidence)) return {};
+    for (const auto& part : row.components)
+        if (!include(part.evidence)) return {};
+    return span;
+}
 PortfolioCheckpoint checkpointAt(const QList<AssetSnapshot>& history, const QList<AssetQuote>& quotes,
     const CheckpointSelection& selection, qint64 timeMs) {
     PortfolioCheckpoint result; result.timeMs = timeMs; result.policyVersion = ValuationPolicyVersion;

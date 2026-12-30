@@ -1,4 +1,5 @@
 #include "keefi/ChartWorkspace.h"
+#include "keefi/ActionMenu.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiVisuals.h"
 #include "keefi/WatchlistWorkspaceList.h"
@@ -7,7 +8,6 @@
 #include <QAction>
 #include <QItemSelectionModel>
 #include <QMenu>
-#include <QPainter>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QTreeWidget>
@@ -18,24 +18,6 @@ namespace keefi {
 namespace {
 constexpr int IdentityRole = Qt::UserRole;
 constexpr int SectionRole = Qt::UserRole + 1;
-
-class InstrumentRowMenu final : public QMenu {
-public:
-    using QMenu::QMenu;
-protected:
-    void paintEvent(QPaintEvent* event) override {
-        QMenu::paintEvent(event);
-        for (auto* action : actions()) if (action->objectName() == "chartInstrumentRowRemove" && action->isVisible()) {
-            const auto area = actionGeometry(action);
-            if (area.isEmpty()) continue;
-            QPainter painter(this);
-            painter.setClipRect(area);
-            painter.fillRect(area, activeAction() == action ? themeColors().surface : themeColors().input);
-            painter.setPen(action->isEnabled() ? themeColors().danger : themeColors().text3);
-            drawLedgerText(painter, QRectF(area).adjusted(12, 0, -12, 0), action->text(), FontRole::Caption12);
-        }
-    }
-};
 
 bool sectionExists(const WatchlistUserList& list, const QString& section) {
     return section.isEmpty() || std::any_of(list.sections.cbegin(), list.sections.cend(),
@@ -256,7 +238,7 @@ void ChartWorkspace::openBrowserContextMenu(const QString& listId, const QString
     const auto keys = orderedMembers(list, requested);
     if (keys.isEmpty()) return;
     if (browserContextMenu_) browserContextMenu_->close();
-    auto* menu = new InstrumentRowMenu(watchlistRows_);
+    auto* menu = new ActionMenu(watchlistRows_);
     browserContextMenu_ = menu;
     menu->setObjectName("chartInstrumentRowMenu");
     menu->setAttribute(Qt::WA_DeleteOnClose);
@@ -283,6 +265,7 @@ void ChartWorkspace::openBrowserContextMenu(const QString& listId, const QString
     menu->addSeparator();
     auto* remove = menu->addAction(tr("관심 해제"));
     remove->setObjectName("chartInstrumentRowRemove");
+    remove->setProperty("tone", "error");
     connect(remove, &QAction::triggered, this, [this, valid, listId, keys] {
         if (valid()) removeBrowserSelection(listId, keys, {});
     });

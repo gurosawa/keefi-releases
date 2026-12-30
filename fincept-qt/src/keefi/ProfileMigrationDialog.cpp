@@ -1,4 +1,5 @@
 #include "keefi/ProfileMigrationDialog.h"
+#include "keefi/ActionControls.h"
 #include "keefi/CompactControls.h"
 #include "keefi/ProductIdentity.h"
 
@@ -62,6 +63,7 @@ ProfileMigrationDialog::ProfileMigrationDialog(const ProfileMigrationPlan& plan,
                                                ProfileMigrationChoice choice) {
             auto* button = new QPushButton(text, this);
             button->setObjectName(name);
+            if (choice == ProfileMigrationChoice::Copy) setActionRole(button, ActionRole::Primary);
             applyCompactButton(button);
             button->setAutoDefault(false);
             button->setDefault(false);

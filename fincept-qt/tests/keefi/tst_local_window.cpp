@@ -1,3 +1,5 @@
+#include <QAction>
+#include <QMenu>
 #include "fixtures/PortfolioTestRow.h"
 #include "ChartInstrumentPanelTestSupport.h"
 #include "keefi/AccountDialog.h"
@@ -108,6 +110,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QScrollBar>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QSignalSpy>
@@ -499,6 +502,8 @@ class LocalWindowTest final : public QObject {
     void okxRegionSelectionAndReplacementAreExplicit();
     void okxLocalReplacementSavesRegionAndKeysTogether();
     void kiwoomOptionalAccountNumberIsComparisonOnly();
+    void accountMenuMaintainsReadSessionAndClearsOnLock();
+    void accountDialogsClearOnLockAndReportExternalChanges();
     void suspendedBrokersKeepOnlyRemovalAction();
     void accountDialogClearsOnSuccessAndCancel();
     void connectionWizardPicksServiceTilesAndClearsOnServiceChange();
@@ -518,6 +523,7 @@ class LocalWindowTest final : public QObject {
     void valuationDiagnosticsFollowPriceExpiryWithoutNewInputs();
     void referencePriceExpiresAfterTwentyFourHoursWithoutNewInputs();
     void futurePublicPriceBecomesCurrentWithoutNewInputs();
+    void accountEvidenceHandlesLongAliasesAndClearsOnLock();
     void valuationExportEndsWithTheUnlockedSession_data();
     void valuationExportEndsWithTheUnlockedSession();
     void marketMapUsesKeylessPublicBoards();
@@ -547,6 +553,7 @@ class LocalWindowTest final : public QObject {
     void binanceSharedCredentialsPreserveOtherMarketConnection();
     void lockedVaultBlocksSavingUntilOpened();
     void openVaultInsideAccountDialogPreservesDraft();
+    void unlockInsideAccountDialogOffersStoredKeyWithoutClearingDraft();
     void nestedVaultDialogClearsBothInputsOnSecurityLoss();
     void openVaultSavesEncryptedWithExplicitFeedback();
     void holdingsFilterUsesExactQuantitiesAndKeepsUnknowns();
@@ -761,6 +768,9 @@ void LocalWindowTest::brokerConnectionReturnsToOrigin_data() {
     QTest::newRow("unlock-reuse-kiwoom") << QString("kiwoom") << QString("reuse");
     QTest::newRow("unlock-replace-expired-kiwoom") << QString("kiwoom") << QString("replace");
     QTest::newRow("failed-read-retry") << QString("toss") << QString("retry");
+    QTest::newRow("failed-read-manual-return") << QString("toss") << QString("manual-return");
+    QTest::newRow("failed-read-relock") << QString("toss") << QString("relock");
+    QTest::newRow("cancel-before-unlock") << QString("kiwoom") << QString("cancel-gate");
 }
 
 void LocalWindowTest::brokerConnectionReturnsToOrigin() {
@@ -783,7 +793,7 @@ void LocalWindowTest::brokerConnectionReturnsToOrigin() {
     settings.setValue("chart/watchlists/v2", lists.publicState());
     Vault vault(dir.filePath("profile/test-vault"));
     test::ReadFixture fixture(provider);
-    const bool existing = mode == "reuse" || mode == "replace";
+    const bool existing = mode == "reuse" || mode == "replace" || mode == "cancel-gate";
     if (existing) {
         QVERIFY(vault.create(password));
         QVERIFY(vault.addAccount(fixture.account, fixture.credentials, StorageMode::EncryptedVault));
@@ -792,7 +802,7 @@ void LocalWindowTest::brokerConnectionReturnsToOrigin() {
     AccountModel accounts(&vault);
     test::ProviderReadTransport brokerHttp;
     brokerHttp.provider = provider;
-    bool denied = mode == "replace" || mode == "retry";
+    bool denied = mode == "replace" || mode == "retry" || mode == "manual-return" || mode == "relock";
     brokerHttp.transform = [&](const RequestSpec& request, HttpResult& response) {
         if (denied && request.operation == Operation::Authenticate) { response.status = 401; response.body = "{}"; }
     };
@@ -830,6 +840,18 @@ void LocalWindowTest::brokerConnectionReturnsToOrigin() {
     connectStock->click();
     auto* gate = child<VaultDialog>(window, "vaultDialog");
     QVERIFY(gate && gate->isVisible());
+    auto* hint = child<QLabel>(*gate, "vaultReturnHint");
+    QVERIFY(hint && hint->isVisible() && hint->text().contains("종목") && hint->text().contains("시간 간격"));
+    if (mode == "cancel-gate") {
+        QTest::keyClick(gate, Qt::Key_Escape);
+        processDeletion();
+        QVERIFY(!vault.isUnlocked() && brokerHttp.sent.isEmpty());
+        QVERIFY(!child<AccountDialog>(window, "accountDialog"));
+        QCOMPARE(pages->currentWidget(), workspace);
+        QCOMPARE(workspace->selectedChartIdentity(), key);
+        QCOMPARE(workspace->timeframeMs(), interval);
+        return;
+    }
     if (existing) child<QLineEdit>(*gate,"currentPassword")->setText(password);
     else {
         child<QLineEdit>(*gate,"newPassword")->setText(password);
@@ -873,13 +895,36 @@ void LocalWindowTest::brokerConnectionReturnsToOrigin() {
         QVERIFY(save->isEnabled());
         save->click();
     }
-    if (mode == "retry") {
+    if (mode == "retry" || mode == "manual-return" || mode == "relock") {
         QTRY_VERIFY_WITH_TIMEOUT(!portfolio.connections().isEmpty() && portfolio.connections().first().state ==
                                  QStringLiteral("authentication_required"), 8000);
         QVERIFY(dialog && dialog->isVisible());
         QCOMPARE(returned.count(), 0);
         auto* retry = child<QPushButton>(*dialog, "accountConnectionRetry");
         QTRY_VERIFY(retry && retry->isVisible() && retry->isEnabled());
+        auto* next = child<QLabel>(*dialog, "accountResultNextAction");
+        QVERIFY(next && next->text().contains("권한") && next->text().contains("다시 인증"));
+        if (mode == "manual-return") {
+            auto* finish = child<QPushButton>(*dialog, "accountConnectionFinish");
+            QCOMPARE(finish->text(), QStringLiteral("보던 차트로 돌아가기"));
+            finish->click();
+            QCOMPARE(returned.size(), 1);
+            QVERIFY(balancesAtReturn.isEmpty());
+            QCOMPARE(pages->currentWidget(), workspace);
+            QCOMPARE(workspace->selectedChartIdentity(), key);
+            QCOMPARE(workspace->timeframeMs(), interval);
+            return;
+        }
+        if (mode == "relock") {
+            auto* result = child<QLabel>(*dialog, "accountConnectionResult");
+            vault.lock();
+            emit portfolio.changed();
+            QVERIFY(!dialog || (!dialog->isVisible() && result->text().isEmpty() && next->text().isEmpty()));
+            processDeletion();
+            QVERIFY(!dialog);
+            QCOMPARE(returned.size(), 0);
+            return;
+        }
         denied = false;
         retry->click();
     }
@@ -2507,15 +2552,15 @@ void LocalWindowTest::accessibleHeaderSelectionChangesPageAndStaysExclusive(){
     window.setPortfolioController(&portfolio);window.setSecurityStatus(true);
     window.setPublicMarketCatalog(&catalog,false);window.setChartInstrumentTransport(&metadata);window.setMarketCandles(&candles);
     window.resize(1440,900);window.show();
-    auto* pages=child<QTabWidget>(window,"portfolioPages");QVERIFY(pages);QCOMPARE(pages->count(),4);
+    auto* pages=child<QTabWidget>(window,"portfolioPages");QVERIFY(pages);QCOMPARE(pages->count(),5);QCOMPARE(pages->tabText(4),QString("리포트"));
     pages->setCurrentIndex(0);
-    for(const int index:{1,2,3,0}){
+    for(const int index:{1,2,3,4,0}){
         auto* button=child<QPushButton>(window,qPrintable(QString("headerTab%1").arg(index)));QVERIFY(button);
         auto* accessible=QAccessible::queryAccessibleInterface(button);QVERIFY(accessible&&accessible->actionInterface());
         QVERIFY(accessible->actionInterface()->actionNames().contains(QAccessibleActionInterface::toggleAction()));
         accessible->actionInterface()->doAction(QAccessibleActionInterface::toggleAction());
         QCOMPARE(pages->currentIndex(),index);QVERIFY(pages->currentWidget()->isVisibleTo(&window));
-        for(int other=0;other<4;++other)QCOMPARE(child<QPushButton>(window,qPrintable(QString("headerTab%1").arg(other)))->isChecked(),other==index);
+        for(int other=0;other<pages->count();++other)QCOMPARE(child<QPushButton>(window,qPrintable(QString("headerTab%1").arg(other)))->isChecked(),other==index);
         // Activating the current page again cannot leave the header unselected.
         accessible->actionInterface()->doAction(QAccessibleActionInterface::toggleAction());
         QCOMPARE(pages->currentIndex(),index);QVERIFY(button->isChecked());
@@ -4017,15 +4062,16 @@ void LocalWindowTest::binanceSharedCredentialsPreserveOtherMarketConnection() {
     QCOMPARE(list->model()->rowCount(), 1);
     auto* markets = child<QComboBox>(window, "connectionMarketSelector");
     markets->setCurrentIndex(markets->findData(futures.id));
-    child<QPushButton>(window, "replaceCredentials")->click(); dialog = child<AccountDialog>(window, "accountDialog"); QVERIFY(dialog);
+    child<QAction>(window, "replaceCredentials")->trigger(); dialog = child<AccountDialog>(window, "accountDialog"); QVERIFY(dialog);
     const auto impact = child<QLabel>(*dialog, "sharedCredentialHint")->text();
     QVERIFY(impact.contains("FAKE SPOT")); QVERIFY(impact.contains("FAKE FUTURES"));
     QVERIFY(child<QLineEdit>(*dialog, "credential_api_key")->text().isEmpty());
     QVERIFY(child<QLineEdit>(*dialog, "credential_secret")->text().isEmpty());
     dialog->reject(); processDeletion();
-    child<QPushButton>(window, "removeAccount")->click();
+    child<QAction>(window, "removeAccount")->trigger();
     auto* confirm = child<QMessageBox>(window, "removeAccountConfirmation"); QVERIFY(confirm);
     QVERIFY(confirm->text().contains("FAKE SPOT")); QVERIFY(confirm->text().contains("유지"));
+    QCOMPARE(confirm->buttons().size(), 2); QCOMPARE(confirm->buttons().first()->height(), confirm->buttons().last()->height());
     child<QPushButton>(*confirm, "confirmRemoveAccount")->click(); processDeletion();
     QCOMPARE(vault.accounts().size(), 1); QCOMPARE(vault.accounts().first().id, spot.id);
     QCOMPARE(vault.accounts().first().credentialRef, spot.credentialRef);
@@ -4055,8 +4101,8 @@ void LocalWindowTest::loginFreeEntryAndSecurityGate() {
     window.setSecurityStatus(true);
     QVERIFY(child<QPushButton>(window, "addAccount")->isEnabled());
     QVERIFY(child<QPushButton>(window, "createVault")->isEnabled());
-    QVERIFY(!child<QPushButton>(window, "replaceCredentials")->isEnabled());
-    QVERIFY(!child<QPushButton>(window, "removeAccount")->isEnabled());
+    QVERIFY(!child<QAction>(window, "replaceCredentials")->isEnabled());
+    QVERIFY(!child<QAction>(window, "removeAccount")->isEnabled());
     QCOMPARE(accounts.rowCount(), 0);
     const auto balance = child<QLabel>(window, "balanceState")->text();
     // The current workbench clears account-specific content until a row is selected.
@@ -4448,7 +4494,7 @@ void LocalWindowTest::okxLocalReplacementSavesRegionAndKeysTogether() {
     QVERIFY2(vault.addAccount(record, {{"api_key","FAKE-OLD-KEY"},{"secret","FAKE-OLD-SECRET"},{"passphrase","FAKE-OLD-PASSPHRASE"}}, StorageMode::EncryptedVault, &error), qPrintable(error));
     const QString id = vault.accounts().first().id;
     AccountModel accounts(&vault); LocalWindow window(vault, accounts); window.setSecurityStatus(true);
-    child<QPushButton>(window, "replaceCredentials")->click();
+    child<QAction>(window, "replaceCredentials")->trigger();
     auto* dialog = child<AccountDialog>(window, "accountDialog"); QVERIFY(dialog);
     auto* region = child<QComboBox>(*dialog, "okxRegionSelector"); QCOMPARE(region->currentData().toString(), QString("global"));
     QVERIFY(child<QLineEdit>(*dialog, "credential_secret")->text().isEmpty());
@@ -4485,6 +4531,176 @@ void LocalWindowTest::kiwoomOptionalAccountNumberIsComparisonOnly() {
     dialog.reject(); QVERIFY(number->text().isEmpty());
 }
 
+void LocalWindowTest::accountDialogsClearOnLockAndReportExternalChanges() {
+    QTemporaryDir dir;
+    const auto path = dir.filePath("fake-external-alias.bin");
+    Vault vault(path);
+    const auto password = QStringLiteral("Synthetic Alias Conflict! 2026");
+    QVERIFY(vault.create(password));
+    test::ReadFixture fixture("binance");
+    fixture.account.alias = "PRIVATE_ALIAS_ON_DEVICE";
+    QVERIFY(vault.addAccount(fixture.account, fixture.credentials, StorageMode::EncryptedVault));
+    AccountModel accounts(&vault);
+    AssetReadTransport transport;
+    PortfolioController::Factories factories;
+    factories.trading = [&](const AccountRecord&) { return &transport; };
+    factories.prices = [] { return static_cast<TradingTransport*>(nullptr); };
+    PortfolioController portfolio(vault, nullptr, factories);
+    LocalWindow window(vault, accounts);
+    window.setPortfolioController(&portfolio);
+    window.setSecurityStatus(true);
+    window.show();
+    auto* pages = child<QTabWidget>(window, "portfolioPages");
+    QVERIFY(pages);
+    pages->setCurrentWidget(child<QWidget>(window, "connectionsPage"));
+    QSignalSpy checks(&window, &LocalWindow::securityCheckRequested);
+    child<QAction>(window, "removeAccount")->trigger();
+    auto* confirm = child<QMessageBox>(window, "removeAccountConfirmation");
+    QVERIFY(confirm && confirm->text().contains(fixture.account.alias));
+    QVERIFY(!checks.isEmpty());
+    vault.lock();
+    QVERIFY(!confirm->isVisible() && confirm->text().isEmpty());
+    processDeletion();
+    QVERIFY(vault.unlock(password));
+    QCOMPARE(vault.accounts().size(), 1);
+    child<QAction>(window, "renameAccount")->trigger();
+    auto* rename = child<QDialog>(window, "renameAccountDialog");
+    QVERIFY(rename && rename->isVisible());
+    // Simulate an external restore of a newer copy. A second live Vault
+    // cannot acquire the original file's exclusive application lock.
+    Vault second(path);
+    QVERIFY(!second.unlock(password));
+    const auto restored = dir.filePath("restored-copy.bin");
+    QVERIFY(QFile::copy(path, restored));
+    Vault writer(restored);
+    QVERIFY(writer.unlock(password));
+    QVERIFY(writer.renameAccount(writer.accounts().first().id, "NEWER_EXTERNAL_ALIAS"));
+    writer.lock();
+    QFile backup(restored);
+    QVERIFY(backup.open(QIODevice::ReadOnly));
+    const auto newer = backup.readAll();
+    QVERIFY(!newer.isEmpty());
+    QFile destination(path);
+    QVERIFY(destination.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(destination.write(newer), newer.size());
+    destination.close();
+    child<QLineEdit>(*rename, "newAccountAlias")->setText("STALE_LOCAL_EDIT");
+    child<QPushButton>(*rename, "saveAccountAlias")->click();
+    QVERIFY(!vault.isUnlocked() && !rename->isVisible());
+    QVERIFY(child<QLineEdit>(*rename, "newAccountAlias")->text().isEmpty());
+    auto* feedback = child<QLabel>(window, "localFeedback");
+    QVERIFY(!feedback->text().isEmpty() && !feedback->text().contains(fixture.account.alias));
+    QVERIFY(vault.unlock(password));
+    QCOMPARE(vault.accounts().first().alias, QString("NEWER_EXTERNAL_ALIAS"));
+    processDeletion();
+    child<QAction>(window, "removeAccount")->trigger();
+    confirm = child<QMessageBox>(window, "removeAccountConfirmation");
+    QVERIFY(confirm && confirm->isVisible());
+    const auto recheck = connect(&window, &LocalWindow::securityCheckRequested, &window, [&] {
+        window.setSecurityStatus(false, "synthetic-lock");
+    }, Qt::SingleShotConnection);
+    child<QPushButton>(*confirm, "confirmRemoveAccount")->click();
+    disconnect(recheck);
+    QVERIFY(!vault.isUnlocked() && confirm->text().isEmpty());
+    window.setSecurityStatus(true);
+    QVERIFY(vault.unlock(password));
+    QCOMPARE(vault.accounts().size(), 1);
+    QCOMPARE(vault.accounts().first().alias, QString("NEWER_EXTERNAL_ALIAS"));
+}
+
+void LocalWindowTest::accountMenuMaintainsReadSessionAndClearsOnLock() {
+    QTemporaryDir dir;
+    Vault vault(dir.filePath("fake-alias.bin"));
+    const auto password = QStringLiteral("Fake Alias Window! 2026");
+    QVERIFY(vault.create(password));
+    test::ReadFixture fixture("binance");
+    fixture.account.alias = QString(80, QChar(0xac00));
+    QVERIFY(vault.addAccount(fixture.account, fixture.credentials, StorageMode::EncryptedVault));
+    const auto id = vault.accounts().first().id;
+    AssetReadTransport transport;
+    PortfolioController::Factories factories;
+    factories.trading = [&](const AccountRecord&) { return &transport; };
+    factories.prices = [] { return static_cast<TradingTransport*>(nullptr); };
+    // Match main.cpp. The model observes alias changes before the read session.
+    AccountModel accounts(&vault);
+    PortfolioController portfolio(vault, nullptr, factories);
+    LocalWindow window(vault, accounts);
+    window.setSecurityStatus(true);
+    window.setPortfolioController(&portfolio);
+    window.resize(720, 640);
+    window.show();
+    auto* pages = child<QTabWidget>(window, "portfolioPages");
+    pages->setCurrentWidget(child<QWidget>(window, "connectionsPage"));
+    auto* list = child<QListView>(window, "accountList");
+    QTRY_VERIFY(!portfolio.connections().isEmpty() && portfolio.connections().first().state == "complete");
+    QTRY_VERIFY(list->currentIndex().data(Qt::AccessibleTextRole).toString().contains("최근 성공"));
+    QCOMPARE(child<QPushButton>(window, "addAccount")->text(), QStringLiteral("＋ 계좌 연결"));
+    auto* row = list->indexWidget(list->currentIndex());
+    QVERIFY(row);
+    auto* manage = child<QPushButton>(*row, "connectionRowMenu");
+    auto* action = child<QPushButton>(*row, "connectionRowAction");
+    QVERIFY(manage && action && manage->isVisible());
+    QCOMPARE(action->text(), QStringLiteral("자산 보기"));
+    auto* menu = child<QMenu>(window, "accountActionsMenu");
+    manage->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(manage, Qt::Key_Return);
+    QTRY_VERIFY(menu->isVisible());
+    QTest::keyClick(menu, Qt::Key_Escape);
+    QTRY_VERIFY(!menu->isVisible());
+    QTest::mouseClick(manage, Qt::LeftButton);
+    QTRY_VERIFY(menu->isVisible());
+    auto* rename = child<QAction>(window, "renameAccount");
+    menu->setActiveAction(rename);
+    QTest::keyClick(menu, Qt::Key_Return);
+    auto* dialog = child<QDialog>(window, "renameAccountDialog");
+    QVERIFY(dialog && dialog->isVisible());
+    auto* edit = child<QLineEdit>(*dialog, "newAccountAlias");
+    auto* save = child<QPushButton>(*dialog, "saveAccountAlias");
+    QVERIFY(edit && save);
+    edit->setText("  ");
+    save->click();
+    QVERIFY(dialog->isVisible());
+    QVERIFY(child<QLabel>(*dialog, "accountAliasError")->isVisible());
+    const auto countBefore = transport.sent;
+    QSignalSpy resets(&portfolio, &PortfolioController::aboutToReset);
+    edit->setText(QStringLiteral("새 합성 별칭"));
+    save->click();
+    processDeletion();
+    QCOMPARE(resets.count(), 0);
+    QCOMPARE(transport.sent, countBefore);
+    QCOMPARE(portfolio.connections().first().account.alias, QStringLiteral("새 합성 별칭"));
+    QCOMPARE(list->currentIndex().data().toString(), QStringLiteral("새 합성 별칭"));
+    QCOMPARE(accounts.recordAt(0).id, id);
+    auto* filter = child<QComboBox>(window, "portfolioAccountFilter");
+    QVERIFY(filter);
+    QTRY_VERIFY(filter->itemText(filter->findData(id)).contains(QStringLiteral("새 합성 별칭")));
+    QVERIFY(filter->itemData(filter->findData(id), Qt::ToolTipRole).toString().contains(QStringLiteral("새 합성 별칭")));
+    QTest::mouseClick(action, Qt::LeftButton);
+    QCOMPARE(pages->currentWidget()->objectName(), QString("portfolioHome"));
+    QCOMPARE(child<QComboBox>(window,"portfolioAccountFilter")->currentData().toString(), id);
+    const auto* rows = child<QTreeView>(window, "portfolioAssets")->model();
+    QTRY_VERIFY(rows->rowCount() && rows->rowCount(rows->index(0, 0)));
+    QVERIFY(rows->index(0, 1, rows->index(0, 0)).data().toString().contains(QStringLiteral("새 합성 별칭")));
+    QCOMPARE(resets.count(), 0);
+    QCOMPARE(transport.sent, countBefore);
+    pages->setCurrentWidget(child<QWidget>(window, "connectionsPage"));
+    rename->trigger();
+    auto* another = child<QDialog>(window, "renameAccountDialog");
+    QVERIFY(another);
+    auto* privateEdit = child<QLineEdit>(*another, "newAccountAlias");
+    const QPointer<QPushButton> oldMenu(manage), oldAction(action);
+    vault.lock();
+    QVERIFY(!oldMenu || oldMenu->accessibleName().isEmpty());
+    QVERIFY(!oldAction || oldAction->accessibleName().isEmpty());
+    QVERIFY(!another->isVisible() && privateEdit->text().isEmpty());
+    QVERIFY(!child<QLabel>(window, "emptyAccountState")->text().contains("아직 연결한"));
+    QVERIFY(child<QPushButton>(window, "unlockForAccounts")->isVisible());
+    QVERIFY(!menu->isVisible() && !rename->isEnabled());
+    QCOMPARE(list->model()->rowCount(), 0);
+    QVERIFY(vault.unlock(password));
+    QCOMPARE(vault.accounts().first().alias, QStringLiteral("새 합성 별칭"));
+}
+
 void LocalWindowTest::suspendedBrokersKeepOnlyRemovalAction() {
     QTemporaryDir temp;
     Vault vault(temp.filePath("profile/credentials.keefi-vault"));
@@ -4505,7 +4721,7 @@ void LocalWindowTest::suspendedBrokersKeepOnlyRemovalAction() {
     pages->setCurrentWidget(child<QWidget>(window, "connectionsPage"));
     auto* list = child<QListView>(window, "accountList");
     auto* back = child<QPushButton>(window, "connectionDetailBack");
-    auto* remove = child<QPushButton>(window, "removeAccount");
+    auto* remove = child<QAction>(window, "removeAccount");
     const auto saved = vault.accounts();
     QTRY_VERIFY(list->isVisible());
     for (const auto& account : saved) {
@@ -4525,7 +4741,12 @@ void LocalWindowTest::suspendedBrokersKeepOnlyRemovalAction() {
         QTRY_VERIFY(back->isVisible() && !list->isVisible());
         QVERIFY(child<QLabel>(window, "connectionReadState")->text().contains("비활성"));
         QVERIFY(child<QLabel>(window, "connectionActionScope")->isVisibleTo(&window));
-        for (const auto* name : {"replaceCredentials", "refreshSelectedConnection", "reconnectReadAccount", "connectionAssets"}) {
+        for (const auto* name : {"renameAccount", "replaceCredentials", "accountMoreToggle"}) {
+            auto* action = child<QAction>(window, name);
+            QVERIFY(action && !action->isEnabled() && !action->isVisible());
+            action->trigger();
+        }
+        for (const auto* name : {"refreshSelectedConnection", "reconnectReadAccount", "connectionAssets"}) {
             auto* action = child<QPushButton>(window, name);
             QVERIFY(!action->isEnabled());
             QVERIFY(!action->isVisibleTo(&window));
@@ -4533,8 +4754,11 @@ void LocalWindowTest::suspendedBrokersKeepOnlyRemovalAction() {
         }
         QCOMPARE(child<QComboBox>(window, "portfolioAccountFilter")->findData(account.id), -1);
         QVERIFY(!window.findChild<AccountDialog*>("accountDialog"));
-        QVERIFY(remove->isVisibleTo(&window) && remove->isEnabled());
-        QTest::mouseClick(remove, Qt::LeftButton);
+        auto* menu = child<QMenu>(window, "accountActionsMenu");
+        QTest::mouseClick(child<QPushButton>(window, "accountMenuButton"), Qt::LeftButton);
+        QTRY_VERIFY(menu->isVisible());
+        QVERIFY(remove->isVisible() && remove->isEnabled());
+        QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(remove).center());
         auto* confirm = child<QMessageBox>(window, "removeAccountConfirmation");
         QVERIFY(confirm);
         QVERIFY(confirm->text().contains(account.alias));
@@ -4571,17 +4795,33 @@ void LocalWindowTest::connectionsPageOpensGuidesWithoutUnlocking() {
     auto* connections = child<QWidget>(window, "connectionsPage");
     QVERIFY(pages && connections);
     pages->setCurrentWidget(connections);
-    auto* guide = connections->findChild<QPushButton*>(buttonName);
+    QVERIFY(!connections->findChild<QPushButton*>(buttonName));
+    QCOMPARE(child<QLabel>(window, "emptyAccountState")->text(), QStringLiteral("아직 연결한 계좌가 없어요"));
+    QCOMPARE(child<QLabel>(window, "emptyAccountHint")->text(), QStringLiteral("조회용 계좌를 연결하면 자산을 한곳에서 볼 수 있어요."));
+    auto* add = child<QPushButton>(window, "addAccount");
+    QTRY_VERIFY(add->isVisible() && add->isEnabled());
+    QCOMPARE(add->text(), QStringLiteral("계좌 연결"));
+    QVERIFY(!child<QPushButton>(window, "connectionStatusToggle")->isVisible());
+    QTest::mouseClick(add, Qt::LeftButton);
+    auto* dialog = child<AccountDialog>(window, "accountDialog");
+    QVERIFY(dialog);
+    auto* service = dialog->findChild<QAbstractButton*>("accountService_" + provider);
+    QVERIFY(service && service->isEnabled());
+    QTest::mouseClick(service, Qt::LeftButton);
+    auto* guide = child<QLabel>(*dialog, "providerGuide");
     QVERIFY(guide);
     QTRY_VERIFY(guide->isVisible() && guide->isEnabled());
-    QVERIFY(window.rect().contains(QRect(guide->mapTo(&window, QPoint(0, 0)), guide->size())));
+    QVERIFY(dialog->rect().contains(QRect(guide->mapTo(dialog, QPoint()), guide->size())));
     openedGuideUrls_.clear();
     QDesktopServices::setUrlHandler("https", this, "recordGuideUrl");
-    QTest::mouseClick(guide, Qt::LeftButton);
+    QTest::mouseClick(guide, Qt::LeftButton, {}, QPoint(6, guide->contentsRect().center().y()));
     QDesktopServices::unsetUrlHandler("https");
     QCOMPARE(openedGuideUrls_, QList<QUrl>{QUrl(QStringLiteral("https://victorious-ground-064b41900.6.azurestaticapps.net/guides/%1/").arg(provider))});
     QCOMPARE(pages->currentWidget(), connections);
     QVERIFY(!vault.exists());
+    QVERIFY(dialog->isVisible());
+    dialog->reject();
+    processDeletion();
     QVERIFY(!child<AccountDialog>(window, "accountDialog"));
 }
 
@@ -4667,7 +4907,9 @@ void LocalWindowTest::connectionWizardReportsSavedAndReadStatesWithoutExposingKe
     QVERIFY(child<QLineEdit>(*dialog,"credential_secret")->text().isEmpty());
     auto* result=child<QLabel>(*dialog,"accountConnectionResult");QVERIFY(result);
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("조회 중")),2000);
-    QVERIFY(result->text().contains(QStringLiteral("저장 완료")));QVERIFY(!result->text().contains("FAKE-ONLY"));
+    QCOMPARE(child<QLabel>(*dialog, "accountResultSavedBadge")->text(), QStringLiteral("금고에 저장됨"));
+    QCOMPARE(child<QLabel>(*dialog, "accountResultReadBadge")->text(), QStringLiteral("잔고 조회 중"));
+    QVERIFY(!result->text().contains("FAKE-ONLY"));
     QVERIFY(!result->text().contains(QStringLiteral("잔고 조회 완료")));
     if(!preview.isEmpty())QVERIFY(dialog->grab().save(QDir(preview).filePath("g6-connection-result-pending.png")));
     transport.hold=false;portfolio.stopReads();portfolio.refreshAll();
@@ -5293,12 +5535,63 @@ void LocalWindowTest::spotlightPagesFiveRowsAndOptionsPinSmallBalances() {
     QSettings().remove("display/hideSmallBalances");
 }
 
+void LocalWindowTest::accountEvidenceHandlesLongAliasesAndClearsOnLock() {
+    QTemporaryDir dir;
+    Vault vault(dir.filePath("fake-basis-popup"));
+    QVERIFY(vault.create("Fake Basis! 2026 test"));
+    test::ReadFixture fixture("binance");
+    fixture.account.alias = QString(70, QChar(0xac00)) + " PRIVATE";
+    QVERIFY(vault.addAccount(fixture.account, fixture.credentials, StorageMode::EncryptedVault));
+    AccountModel accounts(&vault);
+    AssetReadTransport transport;
+    PortfolioController::Factories factories;
+    factories.trading = [&](const AccountRecord&) { return &transport; };
+    factories.prices = [] { return static_cast<TradingTransport*>(nullptr); };
+    PortfolioController portfolio(vault, nullptr, factories);
+    LocalWindow window(vault, accounts);
+    window.setPortfolioController(&portfolio);
+    window.setSecurityStatus(true);
+    window.resize(720, 640);
+    window.show();
+    auto* pill = child<QPushButton>(window, "trustPill");
+    QTRY_VERIFY(pill && pill->isVisible());
+    pill->click();
+    QPointer<QWidget> popup = child<QWidget>(window, "trustProcess");
+    QVERIFY(popup && popup->isVisible());
+    QTRY_VERIFY(popup->screen()->availableGeometry().contains(popup->geometry()));
+    QVERIFY(popup->width() <= window.width());
+    auto* scroll = child<QScrollArea>(*popup, "trustRows");
+    QVERIFY(scroll);
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    auto* go = child<QPushButton>(*popup, "trustProcessConnections");
+    QVERIFY(go && go->property("primary").toBool() && go->isVisible());
+    QTest::keyClick(go, Qt::Key_Escape);
+    QTRY_VERIFY(!popup || !popup->isVisible());
+    processDeletion();
+    QTRY_VERIFY(pill->hasFocus());
+    pill->click();
+    popup = child<QWidget>(window, "trustProcess");
+    QVERIFY(popup && popup->isVisible());
+    auto* first = child<QLabel>(*popup, "trustAccountName");
+    QVERIFY(first && first->accessibleName().contains(fixture.account.alias));
+    vault.lock();
+    QVERIFY(!popup || !popup->isVisible());
+    if (popup) {
+        for (const auto* label : popup->findChildren<QLabel*>()) {
+            QVERIFY(label->text().isEmpty());
+            QVERIFY(label->accessibleName().isEmpty());
+            QVERIFY(label->toolTip().isEmpty());
+        }
+    }
+}
+
 void LocalWindowTest::valuationExportEndsWithTheUnlockedSession_data() {
     QTest::addColumn<QString>("lockAt");   // "", "confirm" or "file"
     QTest::addColumn<bool>("unlockAgain"); // a later unlock must not revive the earlier export
     QTest::addColumn<bool>("existing");    // the chosen path already holds a file
     QTest::addColumn<QString>("lockMethod"); // Each production entry must cancel the export.
     QTest::newRow("saved") << QString() << false << false << QString("vault");
+    QTest::newRow("lock-after-success") << QString("result") << false << false << QString("vault");
     QTest::newRow("locked-at-confirmation") << QString("confirm") << false << false << QString("vault");
     QTest::newRow("locked-at-file-selection") << QString("file") << false << true << QString("vault");
     QTest::newRow("relocked-and-unlocked") << QString("file") << true << false << QString("vault");
@@ -5344,11 +5637,38 @@ void LocalWindowTest::valuationExportEndsWithTheUnlockedSession() {
             if (auto* yes = box->button(QMessageBox::Yes)) {
                 if (lockAt == "confirm" && !locked) lock();
                 if (box->isVisible()) yes->click(); // A late answer after the lock.
-            } else { results << box->text(); box->accept(); }
+            } else {
+                results << box->text();
+                if (lockAt == "result" && !locked) {
+                    lock();
+                    QVERIFY(!box->isVisible());
+                    QVERIFY(box->text().isEmpty());
+                } else {
+                    QCOMPARE(box->textFormat(), Qt::PlainText);
+                    QVERIFY(box->button(QMessageBox::Ok));
+                    QCOMPARE(box->button(QMessageBox::Ok)->text(), QStringLiteral("닫기"));
+                    box->accept();
+                }
+            }
         } else if (auto* files = qobject_cast<QFileDialog*>(modal); files && files->isVisible()) {
-            if (lockAt == "file" && !locked) lock();
+            // A native panel could outlive the lock; this one closes with it.
+            QVERIFY(files->testOption(QFileDialog::DontUseNativeDialog));
+            if (lockAt == "file" && !locked) { lock(); QVERIFY(!files->isVisible()); }
             if (files->isVisible()) {
+                files->setDirectory(dir.path());
                 files->selectFile(target);
+                // The non-native chooser can keep the suggested filename while
+                // its editor has focus. Type the intended name in that case.
+                if (files->selectedFiles() != QStringList{target}) {
+                    if (auto* edit = files->findChild<QLineEdit*>("fileNameEdit")) {
+                        edit->selectAll();
+                        QTest::keyClicks(edit, QFileInfo(target).fileName());
+                    }
+                }
+                if (files->selectedFiles() != QStringList{target}) {
+                    files->reject();
+                    QFAIL("Synthetic chooser did not select the isolated export path");
+                }
                 // Keep only booleans/counts: on a rare failure distinguish a
                 // scripted chooser mismatch from an export/session failure.
                 exportTrace << QStringLiteral("file:%1 selected_target=%2 count=%3")
@@ -5369,7 +5689,7 @@ void LocalWindowTest::valuationExportEndsWithTheUnlockedSession() {
     QVERIFY2(!stuck, "an export dialog stayed open");
     QCOMPARE(locked, !lockAt.isEmpty());
     QFile saved(target);
-    if (lockAt.isEmpty()) {
+    if (lockAt.isEmpty() || lockAt == "result") {
         exportTrace << QStringLiteral("results=%1 success_message=%2 vault_open=%3")
             .arg(results.size()).arg(results.size() == 1 && results.first().contains(QStringLiteral("저장했어요")))
             .arg(vault.isUnlocked());
@@ -6111,7 +6431,7 @@ void LocalWindowTest::accountReplaceDeleteAndLockUseVault() {
     QVERIFY(vault.exists());
     QCOMPARE(child<QLabel>(window, "connectionReadState")->text(), QString("조회 대기"));
     processDeletion();
-    child<QPushButton>(window, "replaceCredentials")->click();
+    child<QAction>(window, "replaceCredentials")->trigger();
     dialog = window.findChild<AccountDialog*>();
     QVERIFY(dialog);
     QVERIFY(!child<QComboBox>(*dialog, "providerSelector")->isEnabled());
@@ -6121,7 +6441,7 @@ void LocalWindowTest::accountReplaceDeleteAndLockUseVault() {
     child<QPushButton>(*dialog, "saveAccount")->click();
     QCOMPARE(accounts.rowCount(), 1);
     processDeletion();
-    child<QPushButton>(window, "removeAccount")->click();
+    child<QAction>(window, "removeAccount")->trigger();
     auto* confirm = child<QDialog>(window, "removeAccountConfirmation");
     QVERIFY(confirm);
     child<QPushButton>(*confirm, "confirmRemoveAccount")->click();
@@ -6137,7 +6457,7 @@ void LocalWindowTest::accountReplaceDeleteAndLockUseVault() {
     child<QPushButton>(window, "lockVault")->click();
     QCOMPARE(accounts.rowCount(), 0);
     QVERIFY(!vault.isUnlocked());
-    QVERIFY(!child<QPushButton>(window, "replaceCredentials")->isEnabled());
+    QVERIFY(!child<QAction>(window, "replaceCredentials")->isEnabled());
 }
 
 void LocalWindowTest::vaultButtonsRouteCreateChangeUnlock() {
@@ -6263,6 +6583,44 @@ void LocalWindowTest::lockedVaultBlocksSavingUntilOpened() {
     QVERIFY(child<QLabel>(*account,"storageHint")->text().contains("금고에만"));
     QVERIFY(vault.accounts().isEmpty());
     account->reject(); QVERIFY(child<QLineEdit>(*account,"credential_secret")->text().isEmpty());
+}
+
+void LocalWindowTest::unlockInsideAccountDialogOffersStoredKeyWithoutClearingDraft() {
+    QTemporaryDir dir;
+    Vault vault(dir.filePath("fake-locked-reuse.bin"));
+    const auto password = QStringLiteral("Fake Reuse UI! 2026");
+    QVERIFY(vault.create(password));
+    test::ReadFixture fixture("binance");
+    QVERIFY(vault.addAccount(fixture.account, fixture.credentials, StorageMode::EncryptedVault));
+    const auto spot = vault.accounts().first();
+    vault.lock();
+    AccountModel accounts(&vault);
+    LocalWindow window(vault, accounts);
+    window.setSecurityStatus(true);
+    window.show();
+    child<QPushButton>(window, "addAccount")->click();
+    auto* account = child<AccountDialog>(window, "accountDialog");
+    QVERIFY(account);
+    fillFakeKeys(*account, "binance");
+    auto* market = child<QComboBox>(*account, "marketSelector");
+    market->setCurrentIndex(market->findData("usdm_futures"));
+    auto* source = child<QComboBox>(*account, "credentialSourceSelector");
+    auto* secret = child<QLineEdit>(*account, "credential_secret");
+    secret->setText("FAKE_PRIVATE_EDIT_ONLY");
+    QCOMPARE(source->findData(spot.id), -1);
+    child<QPushButton>(*account, "openVaultForAccount")->click();
+    auto* gate = child<VaultDialog>(*account, "vaultDialog");
+    QVERIFY(gate);
+    child<QLineEdit>(*gate, "currentPassword")->setText(password);
+    child<QPushButton>(*gate, "submitVault")->click();
+    QTRY_COMPARE(QApplication::activeModalWidget(), account);
+    QCOMPARE(secret->text(), QString("FAKE_PRIVATE_EDIT_ONLY"));
+    QVERIFY(source->isVisible() && source->findData(spot.id) > 0);
+    source->setCurrentIndex(source->findData(spot.id));
+    QVERIFY(secret->text().isEmpty() && !secret->isUndoAvailable());
+    child<QPushButton>(*account, "saveAccount")->click();
+    QCOMPARE(vault.credentialUsers(spot.id).size(), 2);
+    vault.lock();
 }
 
 void LocalWindowTest::openVaultInsideAccountDialogPreservesDraft() {
@@ -6439,7 +6797,7 @@ void LocalWindowTest::assetDetailShowsEveryStorageAndClearsOnLock() {
     QCOMPARE(tree->model()->rowCount(),0);QVERIFY(child<QLabel>(window,"assetDetailTitle")->text().isEmpty());
     QVERIFY(child<QLabel>(window,"assetDetailIdentity")->text().isEmpty());QVERIFY(!window.findChild<QLabel*>("assetDetailHolding0"));
     QCOMPARE(child<QTableWidget>(window,"connectionStatusTable")->rowCount(),0);
-    QCOMPARE(child<QTabWidget>(window,"portfolioPages")->tabText(1),QString("계좌·연결"));
+    QCOMPARE(child<QTabWidget>(window,"portfolioPages")->tabText(1),QString("내 계좌"));
 }
 
 void LocalWindowTest::connectionStatusOffersCauseSpecificRecovery_data() {
@@ -6461,7 +6819,7 @@ void LocalWindowTest::connectionStatusOffersCauseSpecificRecovery() {
     PortfolioController portfolio(vault,nullptr,f);AccountModel accounts(&vault);LocalWindow window(vault,accounts);window.setPortfolioController(&portfolio);window.setSecurityStatus(true);
     auto* pages=child<QTabWidget>(window,"portfolioPages");auto* table=child<QTableWidget>(window,"connectionStatusTable");
     QTRY_VERIFY_WITH_TIMEOUT(child<QLabel>(window,"connectionReadState")->text().contains("조회 실패"),3000);
-    QCOMPARE(pages->tabText(1),QString("계좌·연결"));
+    QCOMPARE(pages->tabText(1),QString("내 계좌"));
     QCOMPARE(table->rowCount(),2);QVERIFY(table->item(0,0)->text().contains("가짜 실패 계좌"));QVERIFY(table->item(0,1)->text().contains("조회 실패"));
     QVERIFY(!table->item(0,1)->text().contains("PRIVATE_RAW_MESSAGE"));QVERIFY(table->item(1,0)->text().contains("원화 가격"));
     QVERIFY(child<QLabel>(window,"portfolioProgress")->text().contains("확인 필요 1"));
@@ -6470,7 +6828,7 @@ void LocalWindowTest::connectionStatusOffersCauseSpecificRecovery() {
     if(!preview.isEmpty()){pages->setCurrentIndex(1);for(const auto& size:{QSize(1200,800),QSize(720,640)}){window.resize(size);window.show();QCoreApplication::processEvents();QTest::qWait(50);
         QVERIFY(window.grab().save(QDir(preview).filePath(QString("g6-connections-%1.png").arg(size.width()))));}pages->setCurrentIndex(0);}
     auto* connectionPage=child<QScrollArea>(window,"connectionsPage");
-    auto* more=child<QPushButton>(window,"accountMoreToggle");
+    auto* more=child<QAction>(window,"accountMoreToggle");
     auto* diagnostics=child<QPushButton>(window,"connectionStatusToggle");
     pages->setCurrentWidget(connectionPage);window.resize(1280,height);window.show();
     more->setChecked(expanded);diagnostics->setChecked(expanded);
@@ -6485,7 +6843,7 @@ void LocalWindowTest::connectionStatusOffersCauseSpecificRecovery() {
     const int messageOffset=messageScroll->value();
     const auto positions=[&] {
         QList<QPoint> anchors;
-        for(const auto* name:{"accountTitle","accountMoreToggle","replaceCredentials","removeAccount","connectionStatusToggle"})
+        for(const auto* name:{"accountTitle","accountMenuButton","connectionAssets","connectionStatusToggle"})
             anchors.append(child<QWidget>(window,name)->mapTo(connectionPage,QPoint()));
         if(expanded) {
             for(const auto* name:{"accountSteps","accountDetails"})
@@ -6593,7 +6951,7 @@ void LocalWindowTest::groupedConnectionsKeepMarketActionsAndPrivacy() {
     {
         // Re-reading a previously successful market must not move controls or oscillate its state.
         markets->setCurrentIndex(markets->findData(spot.id));
-        auto* stateLabel=child<QLabel>(window,"connectionReadState");auto* more=child<QPushButton>(window,"accountMoreToggle");
+        auto* stateLabel=child<QLabel>(window,"connectionReadState");auto* more=child<QPushButton>(window,"accountMenuButton");
         QCoreApplication::processEvents();const auto anchor=more->mapTo(&window,QPoint());bool observedRead=false,stable=true;
         const auto observation=connect(&portfolio,&PortfolioController::changed,&window,[&]{
             for(const auto& state:portfolio.connections())if(state.account.id==spot.id&&state.active&&state.receivedAtMs>0){
@@ -6610,7 +6968,8 @@ void LocalWindowTest::groupedConnectionsKeepMarketActionsAndPrivacy() {
     list->setCurrentIndex(singleMarketRow);
     auto* card = child<QWidget>(window, "connectionDetail");
     auto* stateLabel = child<QLabel>(window, "connectionReadState");
-    auto* more = child<QPushButton>(window, "accountMoreToggle");
+    auto* more = child<QPushButton>(window, "accountMenuButton");
+    QVERIFY(more);
     auto* actionScope = child<QLabel>(window, "connectionActionScope");
     const auto idle = [&] {
         for (const auto& state : portfolio.connections())
@@ -6662,6 +7021,30 @@ void LocalWindowTest::groupedConnectionsKeepMarketActionsAndPrivacy() {
     QCOMPARE(list->visualRect(singleMarketRow), rowRect);
     list->setCurrentIndex(model->index(model->rowForAccount(futures.id)));
     markets->setCurrentIndex(markets->findData(futures.id));
+    const auto groupedIndex = list->currentIndex();
+    auto* row = list->indexWidget(groupedIndex);
+    QVERIFY(row);
+    auto* rowAction = child<QPushButton>(*row, "connectionRowAction");
+    auto* rowMenu = child<QPushButton>(*row, "connectionRowMenu");
+    QVERIFY(rowAction && rowMenu);
+    QCOMPARE(groupedIndex.data(ConnectionListModel::ActionTargetRole).toString(), futures.id);
+    QVERIFY(rowAction->accessibleName().contains(futures.alias));
+    QVERIFY(!row->geometry().contains(list->visualRect(groupedIndex).topLeft() + QPoint(16, 18)));
+    QVERIFY(groupedIndex.data(Qt::ToolTipRole).toString().contains(spot.alias));
+    QVERIFY(groupedIndex.data(Qt::ToolTipRole).toString().contains(futures.alias));
+    QTest::mouseClick(rowAction, Qt::LeftButton);
+    QCOMPARE(pages->currentWidget()->objectName(), QString("portfolioHome"));
+    QCOMPARE(child<QComboBox>(window, "portfolioAccountFilter")->currentData().toString(), futures.id);
+    pages->setCurrentWidget(child<QWidget>(window, "connectionsPage"));
+    auto* menu = child<QMenu>(window, "accountActionsMenu");
+    auto* detailMenu = child<QPushButton>(window, "accountMenuButton");
+    detailMenu->setFocus();
+    QTest::keyClick(detailMenu, Qt::Key_Enter);
+    QTRY_VERIFY(menu->isVisible());
+    QVERIFY(child<QAction>(*menu, "renameAccount")->text().contains("선물"));
+    QVERIFY(child<QAction>(*menu, "renameOtherMarket")->text().contains("현물"));
+    QTest::keyClick(menu, Qt::Key_Escape);
+    QTRY_VERIFY(!menu->isVisible());
     // Detail navigation must open holdings, even when exploration occupies tab zero.
     child<QPushButton>(window,"connectionAssets")->click();
     QCOMPARE(pages->currentWidget()->objectName(),QString("portfolioHome"));
@@ -6670,6 +7053,33 @@ void LocalWindowTest::groupedConnectionsKeepMarketActionsAndPrivacy() {
     window.resize(720,640);QCoreApplication::processEvents();QTest::qWait(40);
     QVERIFY(list->isVisible());QVERIFY(!child<QWidget>(window,"connectionDetail")->isVisible());
     if(!preview.isEmpty())QVERIFY(window.grab().save(QDir(preview).filePath("connections-list-720.png")));
+    markets->setCurrentIndex(markets->findData(spot.id));
+    window.activateWindow();
+    list->setFocus();
+    QTRY_VERIFY(list->hasFocus());
+    QTest::keyClick(list, Qt::Key_F10, Qt::ShiftModifier);
+    QTRY_VERIFY(menu->isVisible());
+    auto* renameOther = child<QAction>(*menu, "renameOtherMarket");
+    QVERIFY(renameOther && renameOther->isVisible() && renameOther->text().contains("선물"));
+    menu->setActiveAction(renameOther);
+    QTest::keyClick(menu, Qt::Key_Return);
+    auto* editOther = child<QDialog>(window, "renameAccountDialog");
+    QVERIFY(editOther && editOther->isVisible());
+    QCOMPARE(child<QLineEdit>(*editOther, "newAccountAlias")->text(), futures.alias);
+    editOther->reject();
+    processDeletion();
+    QCOMPARE(markets->currentData().toString(), futures.id);
+    markets->setCurrentIndex(markets->findData(spot.id));
+    QTest::mouseClick(rowMenu, Qt::LeftButton);
+    QTRY_VERIFY(menu->isVisible());
+    auto* removeOther = child<QAction>(*menu, "removeOtherMarket");
+    QVERIFY(removeOther && removeOther->isVisible() && removeOther->text().contains("선물"));
+    QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(removeOther).center());
+    auto* siblingConfirmation = child<QMessageBox>(window, "removeAccountConfirmation");
+    QVERIFY(siblingConfirmation && siblingConfirmation->text().contains(futures.alias));
+    QTest::keyClick(siblingConfirmation, Qt::Key_Escape);
+    processDeletion();
+    QCOMPARE(vault.accounts().size(), 3);
     QTest::mouseClick(list->viewport(),Qt::LeftButton,{},list->visualRect(list->currentIndex()).center());
     QVERIFY(!list->isVisible());QVERIFY(child<QWidget>(window,"connectionDetail")->isVisible());
     QVERIFY(child<QPushButton>(window,"connectionDetailBack")->isVisible());
@@ -6678,7 +7088,7 @@ void LocalWindowTest::groupedConnectionsKeepMarketActionsAndPrivacy() {
     child<QPushButton>(window,"connectionDetailBack")->click();QVERIFY(list->isVisible());
     // A destructive action names and removes only the selected market.
     markets->setCurrentIndex(markets->findData(futures.id));
-    child<QPushButton>(window,"removeAccount")->click();
+    child<QAction>(window, "removeAccount")->trigger();
     auto* confirm=child<QMessageBox>(window,"removeAccountConfirmation");QVERIFY(confirm);
     QVERIFY(confirm->text().contains(futures.alias));QVERIFY(confirm->text().contains("선물"));
     child<QPushButton>(*confirm,"confirmRemoveAccount")->click();processDeletion();
@@ -6757,7 +7167,7 @@ void LocalWindowTest::publicExplorationWorksLockedAndLinksHoldingsByTicker() {
     PublicMarketTransport transport;PublicMarketCatalog markets(&transport);
     window.setPublicMarketCatalog(&markets,true);window.setSecurityStatus(true);window.resize(1200,800);window.show();
     auto* pages=child<QTabWidget>(window,"portfolioPages");QCOMPARE(pages->tabText(0),QString("탐색"));QCOMPARE(pages->currentIndex(),0);
-    QCOMPARE(pages->tabText(2),QString("계좌·연결"));
+    QCOMPARE(pages->tabText(2),QString("내 계좌"));
     auto* view=child<QComboBox>(window,"exploreView");
     view->setCurrentIndex(view->findData("list"));
     auto* search=child<QLineEdit>(window,"exploreSearch");

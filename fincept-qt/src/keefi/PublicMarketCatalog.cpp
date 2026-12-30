@@ -313,19 +313,22 @@ void PublicMarketCatalog::setStream(PublicQuoteStream* stream) {
     d_->stream=stream;d_->syncFallback();if(!stream)return;
     connect(stream,&PublicQuoteStream::ticks,this,[this](const QList<PublicTick>& ticks){
         if (!d_->presentationActive) return;
-        QList<qsizetype> positions;
+        QList<qsizetype> positions;QList<AssetQuote> earlier;
         for(const auto& tick:ticks){
             const auto pos = d_->index.constFind(tick.market);
             if(pos==d_->index.cend())continue;
             auto& row=d_->rows[pos.value()];
-            if(row.priced&&tick.quote.evidence.sourceTimeMs<=row.sourceTimeMs)continue;
+            // Of two prices of one instant the stream names the later one. A reply may have been taken in between.
+            if(row.priced&&!observedLater(tick.quote,{row.base,"KRW",row.price,{{},{},{},row.sourceTimeMs,row.receivedAtMs,true}})){earlier.append(tick.quote);continue;}
             positions.append(pos.value());
             row.price=tick.quote.price;row.previousClose=tick.previousClose;row.signedChangeRate=plainDecimal(tick.signedChangeRate);
             row.sourceTimeMs=tick.quote.evidence.sourceTimeMs;row.receivedAtMs=tick.quote.evidence.receivedAtMs;row.priced=true;
             if(!tick.tradeValue24h.isEmpty())row.tradeValue24h=tick.tradeValue24h;
             row.quoteUrl=tick.quote.evidence.url;
         }
-        if(!positions.isEmpty()){
+        QPointer<PublicMarketCatalog> alive(this);
+        if(!earlier.isEmpty())emit overtaken(earlier);
+        if(alive&&!positions.isEmpty()){
             d_->recordQuotes(std::move(positions));
             d_->completedAt=QDateTime::currentMSecsSinceEpoch();emit changed();
         }

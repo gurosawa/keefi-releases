@@ -1,3 +1,5 @@
+#include <QAction>
+#include <QMenu>
 #include "keefi/AccountModel.h"
 #include "keefi/ExploreWatchlist.h"
 #include "keefi/KeefiFonts.h"
@@ -188,7 +190,7 @@ class ProfileSettingsTest final : public QObject {
         window.setSecurityStatus(true);
         window.show();
         QTRY_VERIFY(window.isVisible());
-        auto* replace = window.findChild<QPushButton*>("replaceCredentials");
+        auto* replace = window.findChild<QAction*>("replaceCredentials");
         QVERIFY(replace);
         PlatformSecurity security;
         connect(&security, &PlatformSecurity::lockRequested, &window, [&] { window.lockAndClear(); });

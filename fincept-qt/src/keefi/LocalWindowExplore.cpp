@@ -1,5 +1,6 @@
 #include "keefi/LocalWindow.h"
 #include "keefi/LocalWindowHelpers_p.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/UsabilityPresentation.h"
 #include "keefi/MarketFlowHistory.h"
 #include "keefi/MarketFlowPresentation.h"
@@ -1143,13 +1144,15 @@ void LocalWindow::refreshDashboard() {
         qint64 currentBtcFxPostedAt=0;
         btcGap.publicInformation=tr("(업비트 BTC 원화가 ÷ (바이낸스 BTCUSDT 현물가 × 원/달러) − 1) × 100. 1 USDT ≈ 1 USD 전제입니다. 업비트 USDT 원화 가격을 환율로 쓰지 않습니다.\n원/달러는 하나은행이 고시 회차마다 바꾸는 매매기준율(네이버 증권)입니다. 은행 간 시장 환율과 조금 다를 수 있고, 고시가 없는 주말·휴일에는 마지막 고시값을 씁니다. 앱은 1분마다 다시 확인합니다.\n출처: 하나은행 고시 환율 · 네이버 증권 — https://m.stock.naver.com/marketindex/exchange/FX_USDKRW\n고시일이 7일을 넘었거나 3분 넘게 다시 확인하지 못하면 최근 확인값으로 남깁니다. 두 BTC 시세에만 180초 유효기간·30초 시각차를 적용합니다.\n2026-11-06부터 ECB 일별 참고환율 대신 하나은행 고시를 씁니다. 환율이 하루 안에 움직일 때 김프가 그만큼 어긋나던 문제를 줄이려는 변경입니다.\n기존 테더 환산 가격차의 기록·알림과 분리된 참고값이며 신규 알림을 만들지 않습니다.");
         if(todayBtcPremium_){const auto premium=todayBtcPremium_->snapshot();
+            const auto reason=usabilityPublicText(premium.reason);
             if(!premium.percent.isEmpty()){
                 auto value=marketFlowRounded(premium.percent,2);btcGap.value=(!value.startsWith('-')&&value!="0.00"&&value!="0"?"+":"")+groupedAmount(value);btcGap.unit="%";
                 const auto checkedAt=QDateTime::fromMSecsSinceEpoch(premium.checkedAtMs,QTimeZone("Asia/Seoul"));
                 if(premium.state==TodayBtcPremiumSnapshot::State::Recent){
                     // A retained value can span days. Keep the date of the last good check visible.
                     btcGap.changeText=checkedAt.toString("MM/dd HH:mm");btcGap.freshnessText=tr("지연");
-                    btcGap.publicInformation+=tr("\n상태: 최근 확인값 · %1").arg(premium.reason);
+                    btcGap.failureText=reason;
+                    btcGap.publicInformation+=tr("\n상태: 최근 확인값 · %1").arg(reason);
                 }else{
                     currentBtcFxPostedAt=premium.fx.postedAtMs;
                     const auto posted=QDateTime::fromMSecsSinceEpoch(premium.fx.postedAtMs,QTimeZone("Asia/Seoul"));
@@ -1159,7 +1162,11 @@ void LocalWindow::refreshDashboard() {
                 btcGap.evidence={{"today:btc:upbit","업비트",{},premium.upbit.evidence.sourceTimeMs,premium.upbit.evidence.receivedAtMs,true,{}},
                     {"today:btc:binance","Binance",{},premium.binance.evidence.sourceTimeMs,premium.binance.evidence.receivedAtMs,true,{}},
                     {"today:fx:hana",tr("하나은행 · 네이버 증권"),premium.fx.postedDate.toString(Qt::ISODate),premium.fx.postedAtMs,premium.fx.receivedAtMs,true,tr("고시")}};
-            }else{btcGap.changeText=premium.reason.contains(tr("수신 전"))?tr("받는 중"):tr("확인 필요");btcGap.publicInformation+=tr("\n상태: %1").arg(premium.reason);}
+            }else{
+                const bool waiting=reason.contains(tr("수신 전"));
+                btcGap.changeText=waiting?tr("받는 중"):tr("확인 필요");if(!waiting)btcGap.failureText=reason;
+                btcGap.publicInformation+=tr("\n상태: %1").arg(reason);
+            }
         }
         const auto world=worldMarkets_?worldMarkets_->snapshot():WorldMarketsSnapshot{};
         const auto& usdKrw=world.quote(WorldMarketItem::UsdKrw);
@@ -1169,6 +1176,7 @@ void LocalWindow::refreshDashboard() {
         PublicMarketRow usdtRow;bool usdtFound=false;
         if(markets_)for(const auto& row:markets_->rows())if(row.base=="USDT"){usdtRow=row;usdtFound=true;break;}
         const auto tetherPercent=usdtFound&&usdtRow.priced&&usdKrw.available()?WorldMarkets::premiumPercent(usdtRow.price,usdKrw.price):QString{};
+        const auto fxFailure=usabilityPublicText(world.failure(WorldMarketItem::UsdKrw));
         if(!tetherPercent.isEmpty()){
             tether.value=(tetherPercent.startsWith('-')||tetherPercent=="0.00"?QString{}:QStringLiteral("+"))+tetherPercent;tether.unit="%";
             const auto posted=QDateTime::fromMSecsSinceEpoch(usdKrw.tradedAtMs,QTimeZone("Asia/Seoul"));
@@ -1178,12 +1186,15 @@ void LocalWindow::refreshDashboard() {
             const bool usdtLate=!usdtEvidence.complete||usdtRow.sourceTimeMs<=0||usdtRow.sourceTimeMs>now||now-usdtRow.sourceTimeMs>90000;
             if(usdtLate||now-usdKrw.receivedAtMs>3*WorldMarkets::RefreshMs)tether.freshnessText=tr("지연");
             tether.publicInformation+=tr("\nUSDT 원화: %1 KRW (업비트)\n원/달러: %2 원 (하나은행 %3 고시)").arg(priceAmount(usdtRow.price),groupedAmount(usdKrw.price),posted.toString("yyyy-MM-dd HH:mm"));
+            if(!fxFailure.isEmpty()){tether.failureText=tr("최근 재확인 실패: %1").arg(fxFailure);tether.publicInformation+=QLatin1Char('\n')+tether.failureText;}
             tether.evidence={usdtEvidence,{"world:usdkrw",tr("하나은행 · 네이버 증권"),usdKrw.localDate.toString(Qt::ISODate),usdKrw.tradedAtMs,usdKrw.receivedAtMs,true,tr("고시")}};
         }else{
-            const auto fxFailure=world.failure(WorldMarketItem::UsdKrw);
             if((!usdKrw.available()&&!fxFailure.isEmpty())||(markets_&&!markets_->busy()&&(!usdtFound||!usdtRow.priced)&&markets_->marketListAvailable()))tether.changeText=tr("확인 필요");
-            if(!fxFailure.isEmpty())tether.publicInformation+="\n"+fxFailure;
-            if(markets_&&markets_->marketListAvailable()&&!usdtFound)tether.publicInformation+=tr("\n업비트 원화마켓에서 USDT를 찾지 못했어요.");
+            QStringList problems;if(!fxFailure.isEmpty())problems<<fxFailure;
+            if(markets_&&markets_->marketListAvailable()&&!usdtFound)problems<<tr("업비트 원화마켓에서 USDT를 찾지 못했어요.");
+            else if(markets_&&markets_->marketListAvailable()&&!markets_->busy()&&!usdtRow.priced)problems<<tr("업비트 USDT 원화 시세를 받지 못했어요.");
+            tether.failureText=problems.join(QStringLiteral(" · "));
+            for(const auto& problem:problems)tether.publicInformation+=QLatin1Char('\n')+problem;
         }
         // Independent reads of the same Hana endpoint can return different posting rounds,
         // even when both requests succeed. Apply Today's existing one-minute comparison
@@ -1194,7 +1205,8 @@ void LocalWindow::refreshDashboard() {
             auto& older=currentBtcFxPostedAt<usdKrw.tradedAtMs?btcGap:tether;
             older.value=QStringLiteral("—");older.unit.clear();older.changeText=tr("확인 필요");
             older.freshnessText.clear();older.direction=MovementDirection::Unknown;
-            older.publicInformation+="\n"+tr("원·달러 고시 시각 확인 필요");
+            older.failureText=tr("원·달러 고시 시각 확인 필요");
+            older.publicInformation+="\n"+older.failureText;
         }
         todayDashboard_->setMetric("gap",btcGap);
         todayDashboard_->setMetric("tether",tether);
@@ -1206,7 +1218,7 @@ void LocalWindow::refreshDashboard() {
             if(usYield.available){treasury.value=twoDecimals(usYield.percent);treasury.unit="%";treasury.changeText=usYield.observationDate.toString("MM/dd");
                 treasury.publicInformation+=tr("\n기준일 %1 (미국 날짜)").arg(usYield.observationDate.toString(Qt::ISODate));
                 treasury.evidence={{"treasury:10y",usYield.source,usYield.observationDate.toString(Qt::ISODate),0,usYield.receivedAtMs,true,{}}};}
-            else if(!dashboardOverview_->busy()){treasury.changeText=tr("받지 못했어요");if(!usYield.reason.isEmpty())treasury.publicInformation+="\n"+usYield.reason;}}
+            else if(!dashboardOverview_->busy()){treasury.changeText=tr("받지 못했어요");treasury.failureText=usabilityPublicText(usYield.reason);if(!treasury.failureText.isEmpty())treasury.publicInformation+="\n"+treasury.failureText;}}
         todayDashboard_->setMetric("treasury",treasury);
         // US − Japan 10-year spread: the carry behind yen funding. Both legs are daily
         // official tables; differing basis dates are both shown, never aligned by guess.
@@ -1215,6 +1227,7 @@ void LocalWindow::refreshDashboard() {
         spread.value=QStringLiteral("—");spread.changeText=tr("받는 중");
         spread.publicInformation=tr("미국 10년물 금리 − 일본 10년물 금리(%p)입니다. 엔화를 싸게 빌려 다른 자산을 사는 '엔 캐리' 거래의 기본 수익원이라, 이 차이가 빠르게 줄면 청산 압력이 커질 수 있어요.\n두 값 모두 하루 한 번 공시돼요. 두 나라의 기준일이 다르면 '미국·일본' 순서로 둘 다 표시합니다.");
         const auto points=usYield.available&&japan.available()?WorldMarkets::spreadPoints(usYield.percent,japan.tenYear):QString{};
+        const auto japanFailure=usabilityPublicText(world.japanYieldFailure);
         if(!points.isEmpty()){
             spread.value=points;spread.unit="%p";
             // Different basis days show both, US first; the tooltip names each country.
@@ -1222,7 +1235,16 @@ void LocalWindow::refreshDashboard() {
             if(now-japan.receivedAtMs>3*WorldMarkets::DailyRefreshMs)spread.freshnessText=tr("지연");
             spread.publicInformation+=tr("\n미국 10년물 %1% (미국 재무부, %2)\n일본 10년물 %3% (일본 재무성, %4)").arg(twoDecimals(usYield.percent),usYield.observationDate.toString(Qt::ISODate),japan.tenYear,japan.date.toString(Qt::ISODate));
             spread.evidence={{"treasury:10y",usYield.source,usYield.observationDate.toString(Qt::ISODate),0,usYield.receivedAtMs,true,{}},{"world:jgb",tr("일본 재무성"),japan.date.toString(Qt::ISODate),0,japan.receivedAtMs,true,{}}};
-        }else if((dashboardOverview_&&!dashboardOverview_->busy()&&!usYield.available)||(!japan.available()&&!world.japanYieldFailure.isEmpty()))spread.changeText=tr("확인 필요");
+            if(!japanFailure.isEmpty()){spread.failureText=tr("최근 재확인 실패: %1").arg(japanFailure);spread.publicInformation+=QLatin1Char('\n')+spread.failureText;}
+        }else{
+            QStringList problems;
+            if(dashboardOverview_&&!dashboardOverview_->busy()&&!usYield.available){
+                const auto reason=usabilityPublicText(usYield.reason);problems<<tr("미국 10년물: %1").arg(reason.isEmpty()?tr("받지 못했어요"):reason);}
+            if(!japan.available()&&!japanFailure.isEmpty())problems<<japanFailure; // Already names the Japanese rate.
+            if(!problems.isEmpty()){
+                spread.changeText=tr("확인 필요");spread.failureText=problems.join(QStringLiteral(" · "));
+                spread.publicInformation+=QLatin1Char('\n')+problems.join('\n');}
+        }
         todayDashboard_->setMetric("spread",spread);
         for(const auto& [key,data]:todayWorldMarketMetrics(world,now))todayDashboard_->setMetric(key,data);
         const auto breadth=property("publicBreadthSummary").toString();
@@ -1393,7 +1415,7 @@ void LocalWindow::refreshExplore() {
     findChild<QLabel*>("exploreStatus")->setText((markets_->status().isEmpty() ? tr("시세를 받는 중이에요") : markets_->status()) +
         (completed > 0 ? tr(" · 수신 %1").arg(QDateTime::fromMSecsSinceEpoch(completed).toString("HH:mm:ss")) : QString{}) +
         tr("\n전일 대비는 업비트 전일 종가(UTC 0시 = KST 09시) 기준입니다."));
-    if (auto* view = findChild<QComboBox*>("exploreView")) view->setToolTip(findChild<QLabel*>("exploreStatus")->text());
+    if (auto* view = findChild<QComboBox*>("exploreView")) view->setToolTip(plainToolTip(findChild<QLabel*>("exploreStatus")->text()));
     refreshExploreHoldings();
 }
 

@@ -170,7 +170,7 @@ void TossMarketView::refresh(){
     if(!isVisible()){status_->setText(tr("화면을 열면 실시간 시세를 구독합니다."));return;}
     if(!stream_){status_->setText(tr("실시간 시세 연결 없음"));return;}
     if(!broker_||!broker_->authenticated()){
-        status_->setText(selectedConnection_.isEmpty()?tr("금고를 열고 토스 계좌를 연결하면 표시합니다."):tr("계좌·연결에서 토스 연결·재인증을 완료해 주세요."));return;
+        status_->setText(selectedConnection_.isEmpty()?tr("금고를 열고 토스 계좌를 연결하면 표시합니다."):tr("내 계좌에서 토스 연결·재인증을 완료해 주세요."));return;
     }
     status_->setText(stream_->status()+"\n"+stream_->coverage());QStringList lines,evidence;
     for(const auto& quote:stream_->quotes()){

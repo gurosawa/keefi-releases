@@ -357,7 +357,8 @@ class StorageMigrationTests final:public QObject {
         if(legacySource)QVERIFY(write(path,read(QDir(profileDirectory_).filePath("credentials.finix-vault"))));
         else{Vault created(path);QVERIFY(created.create(password_));}
         const auto before=files(directory.path());
-        Vault vault(path,legacySource?QString("keefi-v1"):QString("legacy-v1"),nullptr);bool unlockedSeen=false;
+        bool unlockedSeen=false; // Outlives the vault, which reports its last lock while it is destroyed.
+        Vault vault(path,legacySource?QString("keefi-v1"):QString("legacy-v1"),nullptr);
         connect(&vault,&Vault::stateChanged,this,[&]{unlockedSeen=unlockedSeen||vault.isUnlocked();});
         QVERIFY(!vault.unlock(password_,&error));QVERIFY(!error.isEmpty());QVERIFY(!unlockedSeen);QVERIFY(!vault.isUnlocked());QVERIFY(vault.accounts().isEmpty());
         vault.lock();QCOMPARE(files(directory.path()),before);
@@ -369,7 +370,8 @@ class StorageMigrationTests final:public QObject {
         if(legacySource)QVERIFY(write(sourcePath,read(QDir(profileDirectory_).filePath("credentials.finix-vault"))));
         else{Vault created(sourcePath);QVERIFY(created.create(password_));}
         const auto original=files(source.path()),before=files(destination.path());
-        Vault vault(target,legacySource?QString("keefi-v1"):QString("legacy-v1"),nullptr);bool unlockedSeen=false;
+        bool unlockedSeen=false; // Outlives the vault, as above.
+        Vault vault(target,legacySource?QString("keefi-v1"):QString("legacy-v1"),nullptr);
         connect(&vault,&Vault::stateChanged,this,[&]{unlockedSeen=unlockedSeen||vault.isUnlocked();});
         QVERIFY(!vault.restoreBackup(sourcePath,password_,&error));QVERIFY(!error.isEmpty());QVERIFY(!unlockedSeen);QVERIFY(!vault.isUnlocked());
         vault.lock();QCOMPARE(files(source.path()),original);QCOMPARE(files(destination.path()),before);
@@ -440,6 +442,7 @@ class StorageMigrationTests final:public QObject {
             for(const auto& name:names)QTest::newRow(qPrintable(name))<<name<<true;
         }
         QTest::newRow("migration-temporary")<<QString(".keefi-storage-abc")<<true;
+        for(const auto* name:{"reports.keefi","reports.keefi.lock","reports.keefi.tmp"})QTest::newRow(name)<<QString::fromLatin1(name)<<true;
         for(const auto* name:{"preferences.ini","user-note.txt",".keefi-profile.json",".keefi-profile-v2.json",".keefi-profile-copy.json","instance.lock"})
             QTest::newRow(name)<<QString::fromLatin1(name)<<false;
     }
@@ -489,7 +492,7 @@ class StorageMigrationTests final:public QObject {
     }
     void refusesUnsafeOrInvalidCopyBeforeWriting_data() {
         QTest::addColumn<QString>("fault");
-        for(const auto* name:{"password","vault-tag","asset-tag","price-tag","missing-backup","missing-vault","collision","symlink","hardlink","unsafe-mode","unknown-legacy-artifact"})QTest::newRow(name)<<QString::fromLatin1(name);
+        for(const auto* name:{"password","vault-tag","asset-tag","price-tag","missing-backup","missing-vault","collision","symlink","hardlink","unsafe-mode","unknown-legacy-artifact","foreign-report"})QTest::newRow(name)<<QString::fromLatin1(name);
     }
     void refusesUnsafeOrInvalidCopyBeforeWriting() {
         QFETCH(QString,fault);QTemporaryDir stage,outside;QVERIFY(copyProfile(profileDirectory_,stage.path()));QString password=password_;
@@ -501,6 +504,7 @@ class StorageMigrationTests final:public QObject {
         else if(fault=="collision")QVERIFY(write(stage.filePath("credentials.keefi-vault"),"DO_NOT_REPLACE"));
         else if(fault=="unsafe-mode")QVERIFY(QFile::setPermissions(stage.filePath("assets.finix"),QFileDevice::ReadOwner|QFileDevice::WriteOwner|QFileDevice::ReadGroup));
         else if(fault=="unknown-legacy-artifact")QVERIFY(write(stage.filePath("prices.finix.unreadable-123"),"PRESERVE_THIS_UNRECOGNIZED_COPY"));
+        else if(fault=="foreign-report")QVERIFY(write(stage.filePath("reports.keefi"),"KEEP_ANOTHER_VAULTS_REPORT"));
         else{const auto external=outside.filePath("owned-synthetic.bin");QVERIFY(write(external,read(stage.filePath("assets.finix"))));QVERIFY(QFile::remove(stage.filePath("assets.finix")));
             if(fault=="symlink")QVERIFY(QFile::link(external,stage.filePath("assets.finix")));
             else{

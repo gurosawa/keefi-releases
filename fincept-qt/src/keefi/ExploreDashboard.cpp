@@ -56,7 +56,7 @@ QVBoxLayout* column(QWidget* w,int margin=16,int spacing=8) {
 }
 QPushButton* button(const QString& text,QWidget* p) {
     auto* b=new QPushButton(text,p);b->setFont(KeefiFonts::font(FontRole::CaptionStrong12));b->setCursor(Qt::PointingHandCursor);
-    setThemeStyle(b,"QPushButton{background:transparent;color:${text2};border:0;padding:4px;min-height:0;}QPushButton:hover,QPushButton:focus{color:${accent};}");return b;
+    setThemeStyle(b,"QPushButton{background:transparent;color:${text2};border:0;padding:4px;min-height:0;}QPushButton:hover{color:${accentText};}QPushButton:focus{color:${accentText};border:2px solid ${accent};padding:2px;}");return b;
 }
 QString evidenceText(const ExploreMetricCardData& d) {
     QStringList lines{d.publicInformation};
@@ -83,11 +83,17 @@ QString signedPercent(const QString& value) {
 QString kst(qint64 ms,const QString& format){return QDateTime::fromMSecsSinceEpoch(ms,QTimeZone("Asia/Seoul")).toString(format);}
 // No value yet: the row keeps its "—" and says why in the short note; the full
 // reason stays in the row's tooltip. Nothing is guessed or carried over.
-ExploreMetricCardData unavailableMetric(ExploreMetricCardData d,const QString& failure) {
+ExploreMetricCardData unavailableMetric(ExploreMetricCardData d,const QString& reason) {
+    const auto failure=usabilityPublicText(reason);
     d.value=QStringLiteral("—");d.direction=MovementDirection::Unknown;
-    d.changeText=failure.isEmpty()?QObject::tr("받는 중"):failure.contains(QObject::tr("공시 전"))?QObject::tr("공시 전"):QObject::tr("확인 필요");
-    if(!failure.isEmpty())d.publicInformation+=QStringLiteral("\n")+failure;
+    d.changeText=reason.isEmpty()?QObject::tr("받는 중"):failure.contains(QObject::tr("공시 전"))?QObject::tr("공시 전"):QObject::tr("확인 필요");
+    if(!failure.isEmpty()){d.failureText=failure;d.publicInformation+=QStringLiteral("\n")+failure;}
     return d;
+}
+// The last confirmed value stays, with the reason its latest re-read failed.
+QString recheckFailure(ExploreMetricCardData& d,const QString& failure) {
+    d.failureText=QObject::tr("최근 재확인 실패: %1").arg(usabilityPublicText(failure));
+    return d.failureText;
 }
 ExploreMetricCardData quoteMetric(const QString& key,const QString& title,const WorldMarketQuote& q,const QString& failure,qint64 now,
                                   const QString& unit,const QString& provider,const QString& information,bool index=false) {
@@ -109,7 +115,7 @@ ExploreMetricCardData quoteMetric(const QString& key,const QString& title,const 
     lines.append(q.session==WorldMarketSession::Open?QObject::tr("상태 장중"):q.session==WorldMarketSession::Closed?QObject::tr("상태 장 마감 · 마지막 거래일 값")
         :preOpen?QObject::tr("상태 장 시작 전 · 직전 거래일 종가"):QObject::tr("상태 확인 안 됨"));
     if(late)lines.append(QObject::tr("최근 확인 %1 KST").arg(kst(q.receivedAtMs,QStringLiteral("MM/dd HH:mm:ss"))));
-    if(!failure.isEmpty())lines.append(QObject::tr("최근 재확인 실패: %1").arg(failure));
+    if(!failure.isEmpty())lines.append(recheckFailure(d,failure));
     d.publicInformation+=QStringLiteral("\n")+lines.join('\n');
     d.evidence={{d.sourceKey,provider,q.localDate.toString(Qt::ISODate),q.tradedAtMs,q.receivedAtMs,true,
         q.session==WorldMarketSession::Open?QObject::tr("장중"):q.session==WorldMarketSession::Closed?QObject::tr("장 마감"):preOpen?QObject::tr("장 전"):QString{}}};
@@ -154,7 +160,7 @@ QList<QPair<QString,ExploreMetricCardData>> todayWorldMarketMetrics(const WorldM
         if(now-index.receivedAtMs>3*WorldMarkets::DailyRefreshMs)dxy.freshnessText=QObject::tr("지연");
         dxy.publicInformation+=QObject::tr("\n기준일 %1").arg(index.date.toString(Qt::ISODate));
         if(index.previousDate.isValid())dxy.publicInformation+=QObject::tr(" · 전 영업일 %1의 %2 대비").arg(index.previousDate.toString(Qt::ISODate),index.previousValue);
-        if(!s.dollarIndexFailure.isEmpty())dxy.publicInformation+=QObject::tr("\n최근 재확인 실패: %1").arg(s.dollarIndexFailure);
+        if(!s.dollarIndexFailure.isEmpty())dxy.publicInformation+=QLatin1Char('\n')+recheckFailure(dxy,s.dollarIndexFailure);
         dxy.evidence={{"world:dxy",QStringLiteral("ECB"),index.date.toString(Qt::ISODate),0,index.receivedAtMs,true,QObject::tr("일별 참고환율")}};
     }
     out.append({"dxy",dxy});
@@ -168,7 +174,7 @@ QList<QPair<QString,ExploreMetricCardData>> todayWorldMarketMetrics(const WorldM
         if(now-japan.receivedAtMs>3*WorldMarkets::DailyRefreshMs)jgb.freshnessText=QObject::tr("지연");
         jgb.publicInformation+=QObject::tr("\n기준일 %1 (일본 날짜)").arg(japan.date.toString(Qt::ISODate));
         if(japan.previousDate.isValid())jgb.publicInformation+=QObject::tr(" · 전 영업일 %1 %2%").arg(japan.previousDate.toString(Qt::ISODate),japan.previousTenYear);
-        if(!s.japanYieldFailure.isEmpty())jgb.publicInformation+=QObject::tr("\n최근 재확인 실패: %1").arg(s.japanYieldFailure);
+        if(!s.japanYieldFailure.isEmpty())jgb.publicInformation+=QLatin1Char('\n')+recheckFailure(jgb,s.japanYieldFailure);
         jgb.evidence={{"world:jgb",QObject::tr("일본 재무성"),japan.date.toString(Qt::ISODate),0,japan.receivedAtMs,true,{}}};
     }
     out.append({"jgb",jgb});
@@ -282,9 +288,28 @@ void TodayLedgerRow::setData(const ExploreMetricCardData& d){
     if(!change.isEmpty())summary.append(movement.isEmpty()?change:movement+QLatin1Char(' ')+change);
     if(closed)summary.append(tr("장 마감 · 마지막 거래일 값"));
     if(late)summary.append(tr("지연 · 최근 확인값"));
-    setAccessibleName(title);setAccessibleDescription(summary.join(QStringLiteral(", ")));
-    const auto details=evidenceText(d).trimmed();
-    setToolTip(plainToolTip(title+QStringLiteral("  ")+summary.join(QStringLiteral(" · "))+(details.isEmpty()?QString{}:QStringLiteral("\n\n")+details)));
+    // Keep the hover text short. Full explanations and source addresses
+    // belong to the group's keyboard-accessible information dialog. A failed
+    // read is the exception: the row itself has to say why its value is old.
+    QStringList sources;
+    for (const auto& evidence : d.evidence) {
+        auto source = usabilitySourceTime(evidence.provider, evidence.sourceTimeMs);
+        if (!evidence.sourceDate.isEmpty() && evidence.sourceTimeMs <= 0)
+            source += " " + usabilityPublicText(evidence.sourceDate);
+        const auto state = usabilityPublicText(evidence.state);
+        if (!state.isEmpty()) source += " " + state;
+        source = source.simplified();
+        if (!source.isEmpty() && !sources.contains(source)) sources << source;
+    }
+    const auto hint = usabilityPublicText(summary.join(QStringLiteral(" · "))).simplified();
+    const auto basis = sources.isEmpty() ? usabilityPublicText(d.freshnessText).simplified()
+                                         : sources.mid(0, 3).join(QStringLiteral(" / "));
+    const auto failure = usabilityPublicText(d.failureText).simplified();
+    const auto text = hint + (basis.isEmpty() || hint.contains(basis) ? QString{} : "\n" + basis) +
+                      (failure.isEmpty() ? QString{} : "\n" + failure);
+    setAccessibleName(title);
+    setAccessibleDescription(text);
+    setToolTip(plainToolTip(title + QStringLiteral("  ") + text));
     ink();
 }
 void TodayLedgerRow::ink(){
@@ -337,7 +362,7 @@ ExploreTodayView::ExploreTodayView(QWidget* parent):QWidget(parent) {
     auto* alerts=button(tr("지표 알림 설정"),metricPanel_);connect(alerts,&QPushButton::clicked,this,&ExploreTodayView::alertSettingsRequested);metricHead->addWidget(alerts);
     indicators->addLayout(metricHead);
     auto* headlineLine=new QHBoxLayout;headlineLine->setSpacing(12);
-    headline_=label(tr("공개 시장 정보를 받고 있어요"),metricPanel_,FontRole::Secondary14,"todayHeadline");headline_->setWordWrap(false);headline_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);headline_->setFixedHeight(40);headlineLine->addWidget(headline_,3);
+    headlineText_=tr("공개 시장 정보를 받고 있어요");headline_=label(headlineText_,metricPanel_,FontRole::Secondary14,"todayHeadline");headline_->setWordWrap(false);headline_->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);headline_->setFixedHeight(40);headlineLine->addWidget(headline_,3);
     gapStrip_=new QWidget(metricPanel_);gapStrip_->setObjectName("todayGapHistoryStrip");gapStrip_->setFixedSize(200,40);auto stripPolicy=gapStrip_->sizePolicy();stripPolicy.setRetainSizeWhenHidden(true);gapStrip_->setSizePolicy(stripPolicy);
     auto* gapLayout=column(gapStrip_,0,2);auto* gapCaption=label({},gapStrip_,FontRole::Caption12);
     gapCaption->setTextFormat(Qt::RichText);gapCaption->setText(KeefiFonts::mixedTextHtml(tr("김프 24시간"),FontRole::Caption12));gapLayout->addWidget(gapCaption);
@@ -398,7 +423,20 @@ ExploreTodayView::ExploreTodayView(QWidget* parent):QWidget(parent) {
         auto* headLine=new QHBoxLayout;headLine->setSpacing(4);headGrid->addLayout(headLine,0,0);
         auto* title=label(group.title,head,FontRole::CaptionStrong12,"todayGroupTitle_"+group.id);setThemeStyle(title,"QLabel{color:${text2};}");
         headLine->addWidget(title);headLine->addStretch();
-        auto* info=new InfoButton(head);info->setObjectName("todayGroupInfo_"+group.id);info->setPublicSourceInformation(group.title,group.summary,group.source,group.details);headLine->addWidget(info);
+        auto* info = new InfoButton(head);
+        info->setObjectName("todayGroupInfo_" + group.id);
+        info->setPublicSourceInformation(group.title, group.summary, group.source, group.details);
+        connect(info, &InfoButton::aboutToOpenInformation, this, [this, info, group] {
+            QStringList details{group.details};
+            for (const auto& [key, title] : group.rows) {
+                const auto* row = rows_.value(key);
+                if (!row) continue;
+                const auto source = evidenceText(row->data()).trimmed();
+                if (!source.isEmpty()) details << title + "\n" + source;
+            }
+            info->setPublicSourceInformation(group.title, group.summary, group.source, details.join("\n\n"));
+        });
+        headLine->addWidget(info);
         column->addWidget(head);
         auto* rule=new QFrame(head);rule->setFixedHeight(1);rule->setAttribute(Qt::WA_TransparentForMouseEvents);
         setThemeStyle(rule,"QFrame{background:${rule};border:0;}");headGrid->addWidget(rule,0,0,Qt::AlignBottom);rule->lower();
@@ -446,7 +484,7 @@ void ExploreTodayView::layoutSummary(){
         if(hasNotices)static_cast<QVBoxLayout*>(noticePanel_->layout())->insertWidget(1,noticeStatus_);
         else static_cast<QHBoxLayout*>(emptyNotice_->layout())->addWidget(noticeStatus_,1);
     }
-    noticeStatus_->setWordWrap(hasNotices);noticeStatus_->setToolTip(noticeStatus_->text());noticeStatus_->setVisible(!noticeStatus_->text().isEmpty());
+    noticeStatus_->setWordWrap(hasNotices);noticeStatus_->setToolTip(plainToolTip(noticeStatus_->text()));noticeStatus_->setVisible(!noticeStatus_->text().isEmpty());
     auto* noticeHost=wideLayout_?scheduleRow_:summaryCards_;
     if(noticePanel_->parentWidget()!=noticeHost)static_cast<QHBoxLayout*>(noticeHost->layout())->addWidget(noticePanel_,wideLayout_?1:37);
     privatePanel_->setVisible(hasPrivate);contributionPanel_->setVisible(hasContribution);noticePanel_->setVisible(hasNotices);
@@ -490,7 +528,7 @@ void ExploreTodayView::resizeEvent(QResizeEvent* e) {
     // 208px still fits its status, both date groups, two 32px rows and pager.
     if (auto* root = qobject_cast<QVBoxLayout*>(layout())) root->setSpacing(compact ? 8 : 16);
     calendar_->setMinimumHeight(compact ? 208 : 240);
-    setHeadline(headline_->toolTip());
+    setHeadline(headlineText_); // The tooltip may already be escaped markup.
     layoutMetrics();
 }
 void ExploreTodayView::setMetric(const QString& key,const ExploreMetricCardData& value){
@@ -499,8 +537,8 @@ void ExploreTodayView::setMetric(const QString& key,const ExploreMetricCardData&
     auto data=value;data.history={};row->setData(data);
 }
 void ExploreTodayView::setHeadline(const QString& text){
-    const auto line=text.simplified();
-    headline_->setText(headline_->fontMetrics().elidedText(line,Qt::ElideRight,headline_->width()));headline_->setToolTip(line);headline_->setAccessibleName(line);
+    const auto line=text.simplified();headlineText_=line;
+    headline_->setText(headline_->fontMetrics().elidedText(line,Qt::ElideRight,headline_->width()));headline_->setToolTip(plainToolTip(line));headline_->setAccessibleName(line);
 }
 void ExploreTodayView::clearPrivate(){
     if(!top_)return;
@@ -577,10 +615,10 @@ void ExploreTodayView::renderNotices(){
         // public source and timestamp on separate lines at every width so the
         // header below the tabs keeps the same height through a history read.
         auto* lines=new QVBoxLayout;lines->setContentsMargins(0,0,0,0);lines->setSpacing(1);l->addLayout(lines,1);
-        auto* text=new SummaryLabel(item.first+" · "+category,row);text->setToolTip(text->text());lines->addWidget(text);
+        auto* text=new SummaryLabel(item.first+" · "+category,row);text->setToolTip(plainToolTip(text->text()));lines->addWidget(text);
         const bool absoluteTime=item.second.publishedAtMs>0;
         auto* timestamp=new SummaryLabel(absoluteTime?tr("게시 %1 KST · UTC+9").arg(kst(item.second.publishedAtMs,QStringLiteral("MM/dd HH:mm"))):tr("게시 %1 · 시간대 미제공").arg(item.second.publishedText),row);
-        timestamp->setFont(KeefiFonts::font(FontRole::Number11));timestamp->setToolTip(timestamp->text());lines->addWidget(timestamp);
+        timestamp->setFont(KeefiFonts::font(FontRole::Number11));timestamp->setToolTip(plainToolTip(timestamp->text()));lines->addWidget(timestamp);
         const auto published=absoluteTime?tr("최초 게시 %1 KST · UTC+9").arg(kst(item.second.publishedAtMs,QStringLiteral("yyyy-MM-dd HH:mm")))
             :tr("원문 게시 %1 · 시간대 미제공").arg(item.second.publishedText);
         QStringList details{item.second.title,item.first,item.second.url,published};
@@ -614,7 +652,7 @@ void ExploreCoinSummary::setCoins(const QStringList& coins,const QString& select
         if(!selectedInPresets){b->setAutoExclusive(false);b->setChecked(false);b->setAutoExclusive(true);}
         b->setVisible(i<coins.size());if(i>=coins.size())continue;
         b->setText(coins[i]);b->setProperty("asset",coins[i]);b->setChecked(coins[i]==selected);
-        setThemeStyle(b,"QPushButton{border:0;background:transparent;color:${text3};padding:4px;}QPushButton:checked{color:${accent};border-bottom:2px solid ${accent};}");
+        setThemeStyle(b,"QPushButton{border:0;background:transparent;color:${text3};padding:4px;}QPushButton:checked{color:${accentText};border-bottom:2px solid ${accent};}");
     }
 }
 void ExploreCoinSummary::setQuote(const ExploreMetricCardData& data){quote_->setData(data);}

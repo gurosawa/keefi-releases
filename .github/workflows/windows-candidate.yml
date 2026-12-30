@@ -1,5 +1,8 @@
 name: Windows test candidate
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: ['candidate/**']
 
 permissions:
   contents: read

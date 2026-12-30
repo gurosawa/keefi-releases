@@ -111,6 +111,10 @@ private slots:
         feed.pump();http.answer(candles(now));auto* canvas=firstCanvas(grid);QVERIFY(canvas);
         QVERIFY(paintedText(canvas).contains("SMA20 101"));
         QVERIFY(paintedText(canvas).contains("거래량 2 SYN"));
+        // Hovering a panel names the exchange and the time, never the request address.
+        QStringList hints;for(auto* label:grid.findChildren<QLabel*>())if(!label->toolTip().isEmpty())hints<<label->toolTip();
+        QVERIFY2(hints.join('\n').contains(QStringLiteral("업비트 · ")),qPrintable(hints.join('\n')));
+        QVERIFY2(!hints.join('\n').contains("://"),qPrintable(hints.join('\n')));
         now+=Minute;feed.pump();auto gap=candles(now);auto rows=QJsonDocument::fromJson(gap.body).array();rows.removeAt(20);gap.body=QJsonDocument(rows).toJson();http.answer(gap);
         QVERIFY(paintedText(canvas).contains("SMA20 · 연속 20봉 대기"));
         QVERIFY(!paintedText(canvas).contains("SMA20 101"));

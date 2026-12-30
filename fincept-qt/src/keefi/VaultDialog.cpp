@@ -1,12 +1,17 @@
 #include "keefi/VaultDialog.h"
+#include "keefi/ActionControls.h"
 #include "keefi/CompactControls.h"
+#include "keefi/DialogSizing.h"
 #include "keefi/Vault.h"
 #include "keefi/PressRevealButton.h"
 #include "keefi/SecretInput.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/LedgerTextLabel.h"
 
+#include <QApplication>
 #include <QCoreApplication>
+#include <QFocusEvent>
+#include <QMouseEvent>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -152,7 +157,9 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
     const bool embedded=presentation==Presentation::Embedded;
     if(embedded)setWindowFlags(Qt::Widget);
     setModal(!embedded);
-    setMinimumWidth(embedded?0:440);
+    const auto room = dialogSizeForScreen(parent ? parent : this, QSize(480, 520));
+    const bool compact = !embedded && room.height() < 500;
+    setMinimumWidth(embedded ? 0 : qMin(440, room.width()));
     setWindowTitle(mode == Mode::Create ? tr("금고 만들기")
                    : mode == Mode::Unlock ? tr("금고 잠금 해제") : tr("금고 암호 변경"));
     auto* layout = new QVBoxLayout(this);
@@ -161,6 +168,14 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
     // The stacked create form is taller; its spare height must not spread the
     // unlock explanation and password controls apart.
     if(embedded)layout->setAlignment(Qt::AlignTop);
+    auto* fields = layout;
+    if (compact) {
+        auto* content = addScrollableDialogContent(layout, "vaultFieldScroll", tr("금고 암호 입력"));
+        fields = new QVBoxLayout(content);
+        fields->setContentsMargins(0, 0, 0, 0);
+        fields->setSizeConstraint(QLayout::SetMinAndMaxSize);
+        fields->setAlignment(Qt::AlignTop);
+    }
     auto* explanation = new QLabel(mode == Mode::Unlock
                                        ? tr("이 PC의 금융 인증정보를 사용하려면 금고 암호를 입력하세요.")
                                        : tr("이 암호는 이 PC의 금융 인증정보를 보호합니다. 금융기관 비밀번호와 다르게 설정하세요. 암호를 잃으면 저장한 키를 복구할 수 없습니다."), this);
@@ -168,11 +183,12 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
     explanation->setWordWrap(true);
     // An embedded form sits under its own title; the explanation lives in the user guide.
     explanation->setVisible(!embedded);
-    layout->addWidget(explanation);
+    fields->addWidget(explanation);
     auto* form = new QFormLayout;
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    if(embedded){form->setRowWrapPolicy(QFormLayout::WrapAllRows);form->setVerticalSpacing(8);}
-    layout->addLayout(form);
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    form->setVerticalSpacing(8);
+    fields->addLayout(form);
     auto addPassword = [this, form](const QString& label, const QString& shortLabel, const char* name, bool newPassword) {
         auto* edit = new AsciiPasswordEdit(this);
         edit->setObjectName(name);
@@ -220,6 +236,9 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
         rowLayout->addWidget(reveal);
         reveals_.append(reveal);
         form->addRow(label, row);
+        edit->setAccessibleName(shortLabel);
+        if (auto* caption = qobject_cast<QLabel*>(form->labelForField(row)))
+            caption->setBuddy(edit);
         return edit;
     };
     if (mode != Mode::Create) {
@@ -237,8 +256,8 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
         requirements->setWordWrap(true);
         // Embedded, the wordmark above the form lights one letter per rule.
         requirements->setVisible(!embedded);
-        if (embedded) password_->setAccessibleDescription(requirements->text());
-        layout->addWidget(requirements);
+        password_->setAccessibleDescription(requirements->text());
+        fields->addWidget(requirements);
     }
     asciiNotice_ = new QLabel(this);
     asciiNotice_->setObjectName("passwordInputNotice");
@@ -273,6 +292,7 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
     submit_ = buttons->addButton(mode == Mode::Create ? tr("금고 만들기")
                                 : mode == Mode::Unlock ? tr("잠금 해제") : tr("암호 변경"), QDialogButtonBox::AcceptRole);
     submit_->setObjectName("submitVault");
+    submit_->installEventFilter(this);
     submit_->setProperty("primary", true);
     cancel_ = buttons->addButton(tr("취소"), QDialogButtonBox::RejectRole);
     cancel_->setObjectName("cancelVault");
@@ -306,11 +326,21 @@ VaultDialog::VaultDialog(Mode mode, QWidget* parent, Presentation presentation)
     };
     if(embedded)connect(submit_,&QPushButton::clicked,this,submitOperation);
     else connect(buttons,&QDialogButtonBox::accepted,this,submitOperation);
-    if(!embedded)resize(480, sizeHint().height());
+    if (!embedded) resize(compact ? room : QSize(room.width(), sizeHint().height()));
     updateSubmitState();
 }
 
-VaultDialog::~VaultDialog() { clearSensitiveInputs(); }
+VaultDialog::~VaultDialog() {
+    closing_ = true;
+    // Clearing the fields during teardown must not publish new rule progress
+    // to a wordmark or a form owner that is also being destroyed.
+    for (auto* edit : {current_, password_, confirm_}) {
+        if (!edit) continue;
+        edit->removeEventFilter(this);
+        disconnect(edit, nullptr, this, nullptr);
+    }
+    clearSensitiveInputs();
+}
 
 void VaultDialog::resetForm() {
     closing_=false;
@@ -352,8 +382,9 @@ void VaultDialog::setWorking(bool working) {
         if (edit) edit->setEnabled(!working);
     for (auto* reveal : reveals_) reveal->setEnabled(!working);
     cancel_->setEnabled(!working);
-    submit_->setText(working ? tr("처리 중…")
-        : mode_ == Mode::Create ? tr("금고 만들기") : mode_ == Mode::Unlock ? tr("잠금 해제") : tr("암호 변경"));
+    const auto label = mode_ == Mode::Create ? tr("금고 만들기")
+        : mode_ == Mode::Unlock ? tr("잠금 해제") : tr("암호 변경");
+    setActionProgress(submit_, working, label, tr("처리 중…"));
     progress_->setText(mode_ == Mode::Create ? tr("금고를 만드는 중이에요…")
         : mode_ == Mode::Unlock ? tr("금고 암호를 확인하고 있어요…") : tr("금고 암호를 변경하고 있어요…"));
     // Embedded, the button's own text and the wordmark carry the still frame.
@@ -371,6 +402,11 @@ void VaultDialog::setWorking(bool working) {
 }
 
 void VaultDialog::clearSensitiveInputs() {
+    for (auto* edit : {current_, password_, confirm_}) {
+        if (!edit) continue;
+        edit->setProperty("validated", false);
+        markFieldError(edit, false);
+    }
     for (auto* reveal : reveals_)
         reveal->conceal();
     if (asciiNotice_)
@@ -381,6 +417,8 @@ void VaultDialog::clearSensitiveInputs() {
             edit->setText(QString()); // Also discard undo/redo history containing prior input.
         }
     }
+    error_->clear();
+    error_->setVisible(presentation_ == Presentation::Embedded);
     fitContents();
 }
 
@@ -410,12 +448,40 @@ void VaultDialog::fitContents() {
     ensurePolished();
     if(presentation_==Presentation::Embedded){layout()->invalidate();updateGeometry();return;}
     layout()->activate();
+    if (findChild<QScrollArea*>("vaultFieldScroll", Qt::FindDirectChildrenOnly)) return;
     const int height = layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : sizeHint().height();
     if (height > 0) resize(width(), height);
 }
 
 bool VaultDialog::eventFilter(QObject* watched, QEvent* event) {
     const bool passwordField = watched == password_ || watched == confirm_ || watched == current_;
+    if (passwordField && event->type() == QEvent::FocusOut && isVisible() && !working_ && !closing_) {
+        auto* edit = static_cast<QLineEdit*>(watched);
+        const auto reason = static_cast<QFocusEvent*>(event)->reason();
+        if (!edit->text().isEmpty() && reason != Qt::ActiveWindowFocusReason && reason != Qt::PopupFocusReason &&
+            !qobject_cast<PressRevealButton*>(QApplication::focusWidget()) && QApplication::focusWidget() != cancel_) {
+            edit->setProperty("validated", true);
+            updateSubmitState();
+        }
+    }
+    const bool enter = passwordField && event->type() == QEvent::KeyPress &&
+        (static_cast<QKeyEvent*>(event)->key() == Qt::Key_Return || static_cast<QKeyEvent*>(event)->key() == Qt::Key_Enter);
+    const bool pressed = watched == submit_ && event->type() == QEvent::MouseButtonPress &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton;
+    if ((enter || pressed) && !working_ && !closing_ && submit_ && !submit_->isEnabled()) {
+        auto* first = confirm_;
+        if (password_ && !Vault::validateNewPassword(password_->text()))
+            first = password_;
+        if (current_ && (current_->text().isEmpty() || !isNewVaultPasswordText(current_->text()) ||
+                         exceedsSecretByteLimit(current_->text(), Vault::MaxPasswordBytes)))
+            first = current_;
+        if (first) {
+            first->setProperty("validated", true);
+            updateSubmitState();
+            first->setFocus(Qt::OtherFocusReason);
+        }
+        return true;
+    }
     if (presentation_ == Presentation::Embedded && passwordField && event->type() == QEvent::KeyPress) {
         const auto key = static_cast<QKeyEvent*>(event)->key();
         if (key == Qt::Key_Escape) {
@@ -465,26 +531,32 @@ void VaultDialog::updateSubmitState() {
     for (auto* edit : {current_, password_, confirm_})
         if (edit)
             oversized = oversized || exceedsSecretByteLimit(edit->text(), Vault::MaxPasswordBytes);
+    const bool invalidPassword = password_ && !newValid &&
+        (password_->property("validated").toBool() || !confirm_->text().isEmpty());
+    const bool mismatch = confirm_ && !matches && (confirm_->property("validated").toBool() ||
+        (!password_->text().isEmpty() && confirm_->text().size() >= password_->text().size()));
+    const bool missingCurrent = current_ && !currentReady && current_->property("validated").toBool();
     if (oversized) {
         error_->setText(tr("금고 암호는 UTF-8 1024바이트 이하여야 합니다. 너무 긴 입력은 사용할 수 없습니다."));
     } else if (presentation_ == Presentation::Embedded) {
         bool typed = false;
         for (auto* edit : {current_, password_, confirm_}) typed = typed || (edit && !edit->text().isEmpty());
         if (typed) for (auto* edit : {current_, password_, confirm_}) markFieldError(edit, false);
-        // The wordmark shows which rules are met; only a mismatch needs words.
-        error_->setText(password_ && !confirm_->text().isEmpty() && !matches ? tr("두 암호가 달라요.") : QString());
+        // The embedded wordmark continues to show the five live rules.
+        error_->setText(missingCurrent ? tr("금고 암호를 입력해 주세요.")
+            : mismatch ? tr("두 암호가 달라요.") : QString{});
     } else {
         QStringList messages;
-        if (password_) {
-            if (!newValid && (!password_->text().isEmpty() || !confirm_->text().isEmpty()))
-                messages.append(passwordError);
-            if (!confirm_->text().isEmpty() && !matches)
-                messages.append(tr("새 암호와 암호 확인이 일치하지 않습니다."));
-            else if (newValid && confirm_->text().isEmpty())
-                messages.append(tr("새 암호 확인을 입력해 주세요."));
-            if (newReady && !currentReady)
-                messages.append(tr("현재 암호를 입력해 주세요."));
-        }
+        if (missingCurrent || (password_ && newReady && !currentReady))
+            messages.append(mode_ == Mode::Unlock ? tr("금고 암호를 입력해 주세요.") : tr("현재 암호를 입력해 주세요."));
+        if (invalidPassword)
+            messages.append(passwordError);
+        if (mismatch)
+            messages.append(confirm_->text().isEmpty() ? tr("새 암호 확인을 입력해 주세요.")
+                                                       : tr("새 암호와 암호 확인이 일치하지 않습니다."));
+        markFieldError(current_, missingCurrent || (password_ && newReady && !currentReady));
+        markFieldError(password_, invalidPassword);
+        markFieldError(confirm_, mismatch);
         error_->setText(messages.join(QLatin1Char('\n')));
     }
     error_->setVisible(presentation_ == Presentation::Embedded || !error_->text().isEmpty());

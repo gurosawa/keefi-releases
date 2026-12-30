@@ -1,3 +1,4 @@
+#include <QFocusEvent>
 #include "keefi/AccountDialog.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/AccountModel.h"
@@ -10,6 +11,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QTest>
@@ -39,7 +42,8 @@ void fillFakeCredentials(AccountDialog& dialog, const QString& provider) {
     if (!specification) qFatal("Unknown form provider");
     for (const auto& field : specification->fields)
         child<QLineEdit>(dialog, qPrintable("credential_" + field.key))->setText(
-            field.key == "address" ? QString(32, '1') : QStringLiteral("Fake_Form_Only_2026"));
+            field.key == "address" ? QString(32, '1') :
+            field.key == "account_number" ? QStringLiteral("0012345678") : QStringLiteral("Fake_Form_Only_2026"));
 }
 }
 
@@ -52,14 +56,21 @@ class ConnectionFormTest final : public QObject {
   private slots:
     void initTestCase() { qRegisterMetaType<AccountDraft>(); }
     void cleanup() { KeefiTheme::instance()->setMode(ThemeMode::System); }
+    void inlineValidationAndRetryRespectInputOwnership();
+    void returningToSameServiceStartsANewDraft();
+    void sharedKeyIsOfferedOnlyForAnUnlinkedMarket();
+    void disabledSubmitExplainsInvalidInputWithoutSaving();
     void themeChangePreservesDraftAndRecolorsOfficialGuide();
+    void deletingTheOpenFormConcealsAndClearsTheFocusedCredential();
     void singleEnvironmentIsHiddenButSubmitted_data();
     void singleEnvironmentIsHiddenButSubmitted();
     void suspendedBrokersRejectNewAndExistingCredentials();
     void stockChartChooserUsesLiveBrokersAndReturnsToChart();
+    void longChartAliasesFitAndActivateWithEnter();
     void registrationLinksOpenTheSelectedProvider_data();
     void registrationLinksOpenTheSelectedProvider();
     void kiwoomFilePairIsValidatedBeforeUpdatingEitherField();
+    void clearingTheFormRevokesAnOpenKeyFileChooser();
     void newOkxUsesGlobalWithoutARegionChoice();
     void replacingOkxPreservesTheRegisteredRegion_data();
     void replacingOkxPreservesTheRegisteredRegion();
@@ -74,6 +85,85 @@ class ConnectionFormTest final : public QObject {
     void phantomPerpsAddressIsRequiredAndValidated_data();
     void phantomPerpsAddressIsRequiredAndValidated();
 };
+
+void ConnectionFormTest::inlineValidationAndRetryRespectInputOwnership() {
+    AccountDialog dialog(true);
+    dialog.show();
+    dialog.activateWindow();
+    // Synthetic key events sent to an inactive widget do not exercise blur.
+    QTRY_VERIFY(dialog.isActiveWindow());
+    QVERIFY(chooseService(dialog, "binance"));
+    auto* key = child<QLineEdit>(dialog, "credential_api_key");
+    auto* secret = child<QLineEdit>(dialog, "credential_secret");
+    auto* keyError = child<QLabel>(dialog, "fieldError_api_key");
+    auto* save = child<QPushButton>(dialog, "saveAccount");
+    auto* options = child<QPushButton>(dialog, "accountOptionalToggle");
+    auto* alias = child<QLineEdit>(dialog, "accountAlias");
+    QVERIFY(key && secret && keyError && options && alias && save);
+    QVERIFY(!alias->isVisible());
+    QVERIFY(child<QWidget>(dialog,"accountConnectionStepStrip")->isVisible());
+    QVERIFY(child<QLabel>(dialog,"accountPermissionNotice")->text().contains("조회 전용"));
+    QVERIFY(!child<QLabel>(dialog,"accountIssuanceDetails")->isVisible());
+    key->setFocus();
+    QTRY_VERIFY(key->hasFocus());
+    QTest::keyClicks(key, "a");
+    QCOMPARE(key->text(), QString("a"));
+    QVERIFY(!keyError->isVisible());
+    key->clear();
+    secret->setFocus(Qt::TabFocusReason);
+    QTRY_VERIFY(secret->hasFocus());
+    QTRY_VERIFY(keyError->isVisible());
+    QVERIFY(key->property("error").toBool());
+    QVERIFY(key->accessibleDescription().contains("API Key"));
+    QSignalSpy submitted(&dialog, &AccountDialog::submitted);
+    save->click();
+    QCOMPARE(submitted.count(), 0);
+    QCOMPARE(dialog.focusWidget(), key);
+    key->setText("FAKE-key-only");
+    QVERIFY(!keyError->isVisible());
+    QVERIFY(!key->property("error").toBool());
+    secret->setText("FAKE-secret-only");
+    options->click();
+    QVERIFY(alias->isVisible());
+    alias->setText(QStringLiteral("합성 계좌"));
+    save->click();
+    save->click();
+    QCOMPARE(submitted.count(), 1);
+    QVERIFY(!save->isEnabled());
+    dialog.setError(QStringLiteral("테스트 저장 오류"));
+    QCOMPARE(alias->text(), QStringLiteral("합성 계좌"));
+    QVERIFY(key->text().isEmpty() && secret->text().isEmpty());
+    QVERIFY(child<QLabel>(dialog,"accountError")->text().contains("보안"));
+    child<QPushButton>(dialog,"accountServiceBack")->click();
+    QVERIFY(chooseService(dialog,"phantom"));
+    auto* address = child<QLineEdit>(dialog,"credential_address");
+    const QString publicAddress(32, '1');
+    address->setText(publicAddress);
+    save->click();
+    QCOMPARE(submitted.size(), 2);
+    dialog.setError(QStringLiteral("테스트 재시도"));
+    QCOMPARE(address->text(), publicAddress);
+    QVERIFY(save->isEnabled());
+    dialog.reject();
+    QVERIFY(address->text().isEmpty());
+}
+
+void ConnectionFormTest::deletingTheOpenFormConcealsAndClearsTheFocusedCredential() {
+    auto* dialog = new AccountDialog(true);
+    dialog->show();
+    QVERIFY(chooseService(*dialog, "binance"));
+    auto* edit = child<QLineEdit>(*dialog, "credential_api_key");
+    edit->setFocus();
+    QTRY_VERIFY(edit->hasFocus());
+    QTest::keyClicks(edit, "  FAKE_FOCUSED_EDIT  ");
+    bool cleared = false;
+    connect(edit, &QLineEdit::textChanged, this, [&](const QString& text) {
+        if (text.isEmpty())
+            cleared = edit->echoMode() == QLineEdit::Password && !edit->isUndoAvailable();
+    });
+    delete dialog;
+    QVERIFY(cleared);
+}
 
 void ConnectionFormTest::themeChangePreservesDraftAndRecolorsOfficialGuide() {
     KeefiTheme::instance()->setMode(ThemeMode::Light);
@@ -136,6 +226,34 @@ void ConnectionFormTest::suspendedBrokersRejectNewAndExistingCredentials() {
     }
 }
 
+void ConnectionFormTest::longChartAliasesFitAndActivateWithEnter() {
+    AccountDialog dialog(true, nullptr, true);
+    AccountRecord broker;
+    broker.id = "existing";
+    broker.provider = "kiwoom";
+    broker.market = "domestic_equity";
+    broker.environment = "live";
+    broker.alias = QString(70, QChar(0xac00)) + "&마지막";
+    dialog.setCredentialSources({broker});
+    dialog.resize(540, 420);
+    dialog.show();
+    QCoreApplication::processEvents();
+    auto* scroll = child<QScrollArea>(dialog, "accountServiceScroll");
+    auto* choice = child<QPushButton>(dialog, "existingChartConnection_existing");
+    QVERIFY(choice->accessibleName().contains(broker.alias));
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QVERIFY(choice->width() <= scroll->viewport()->width());
+    QSignalSpy chosen(&dialog, &AccountDialog::existingChartConnectionRequested);
+    choice->setFocus(Qt::TabFocusReason);
+    QTest::keyClick(choice, Qt::Key_Return);
+    QTest::keyClick(choice, Qt::Key_Enter);
+    QCOMPARE(chosen.size(), 2);
+    for (const auto& row : chosen)
+        QCOMPARE(row.first().toString(), broker.id);
+    dialog.reject();
+    QVERIFY(!dialog.findChild<QPushButton*>("existingChartConnection_existing"));
+}
+
 void ConnectionFormTest::stockChartChooserUsesLiveBrokersAndReturnsToChart() {
     AccountDialog dialog(true, nullptr, true);
     dialog.show();
@@ -177,6 +295,96 @@ void ConnectionFormTest::stockChartChooserUsesLiveBrokersAndReturnsToChart() {
     QCOMPARE(returned.size(), 1);
     QCOMPARE(returned.first().first().toString(), QString("kiwoom"));
     QCOMPARE(assets.size(), 0);
+    QVERIFY(!dialog.findChild<QPushButton*>("existingChartConnection_kiwoom"));
+    QVERIFY(!dialog.findChild<QPushButton*>("existingChartConnection_toss"));
+}
+
+void ConnectionFormTest::disabledSubmitExplainsInvalidInputWithoutSaving() {
+    AccountDialog dialog(true);
+    dialog.show();
+    QSignalSpy submitted(&dialog, &AccountDialog::submitted);
+    QVERIFY(chooseService(dialog, "phantom"));
+    auto* address = child<QLineEdit>(dialog, "credential_address");
+    auto* save = child<QPushButton>(dialog, "saveAccount");
+    auto* feedback = child<QLabel>(dialog, "phantomAddressFeedback");
+    address->setText("x");
+    QVERIFY(!save->isEnabled() && !feedback->isVisible());
+    QTest::mouseClick(save, Qt::LeftButton);
+    QTRY_VERIFY(feedback->isVisible() && address->property("error").toBool());
+    QCOMPARE(dialog.focusWidget(), address);
+    address->setText(QString(32, '1'));
+    QVERIFY(!address->property("error").toBool());
+    child<QPushButton>(dialog, "accountServiceBack")->click();
+    QVERIFY(chooseService(dialog, "binance"));
+    auto* key = child<QLineEdit>(dialog, "credential_api_key");
+    auto* secret = child<QLineEdit>(dialog, "credential_secret");
+    key->setText(QStringLiteral("   "));
+    QVERIFY(!save->isEnabled());
+    QTest::keyClick(secret, Qt::Key_Return);
+    QTRY_VERIFY(child<QLabel>(dialog, "fieldError_api_key")->isVisible());
+    QCOMPARE(dialog.focusWidget(), key);
+    QCOMPARE(submitted.size(), 0);
+}
+
+void ConnectionFormTest::sharedKeyIsOfferedOnlyForAnUnlinkedMarket() {
+    AccountDialog dialog(true);
+    AccountRecord spot;
+    spot.id = "fake-spot";
+    spot.alias = "같은 별칭";
+    spot.provider = "binance";
+    spot.environment = "live";
+    spot.market = "spot";
+    spot.credentialRef = "shared-credential-reference";
+    auto futures = spot;
+    futures.id = "fake-futures";
+    futures.market = "usdm_futures";
+    auto other = spot;
+    other.id = "fake-other";
+    other.credentialRef = "independent-credential-reference";
+    dialog.setCredentialSources({spot, futures, other});
+    dialog.show();
+    QVERIFY(chooseService(dialog, "binance"));
+    auto* market = child<QComboBox>(dialog, "marketSelector");
+    auto* source = child<QComboBox>(dialog, "credentialSourceSelector");
+    market->setCurrentIndex(market->findData("spot"));
+    QCOMPARE(source->count(), 1);
+    QVERIFY(!source->isVisible());
+    market->setCurrentIndex(market->findData("usdm_futures"));
+    QCOMPARE(source->count(), 2);
+    QCOMPARE(source->findData(spot.id), -1);
+    QCOMPARE(source->findData(other.id), 1);
+    dialog.setCredentialSources({spot, other});
+    QCOMPARE(source->count(), 3);
+    QVERIFY(source->findData(spot.id) > 0);
+    QVERIFY(source->findData(other.id) > 0);
+}
+
+void ConnectionFormTest::returningToSameServiceStartsANewDraft() {
+    AccountDialog dialog(true);
+    AccountRecord spot;
+    spot.provider = "binance";
+    spot.environment = "live";
+    spot.market = "spot";
+    spot.alias = "합성 현물";
+    spot.id = "fake-reuse-id";
+    dialog.setCredentialSources({spot});
+    dialog.show();
+    QVERIFY(chooseService(dialog, "binance"));
+    auto* market = child<QComboBox>(dialog, "marketSelector");
+    market->setCurrentIndex(market->findData("usdm_futures"));
+    auto* source = child<QComboBox>(dialog, "credentialSourceSelector");
+    source->setCurrentIndex(source->findData(spot.id));
+    QCOMPARE(source->currentData().toString(), spot.id);
+    auto* optional = child<QPushButton>(dialog, "accountOptionalToggle");
+    auto* issuance = child<QPushButton>(dialog, "accountIssuanceToggle");
+    optional->setChecked(true);
+    issuance->setChecked(true);
+    child<QPushButton>(dialog, "accountServiceBack")->click();
+    QVERIFY(chooseService(dialog, "binance"));
+    QVERIFY(!optional->isChecked() && !issuance->isChecked());
+    QVERIFY(source->currentData().toString().isEmpty());
+    auto* key = child<QLineEdit>(dialog, "credential_api_key");
+    QVERIFY(key->isVisible() && key->text().isEmpty());
 }
 
 void ConnectionFormTest::registrationLinksOpenTheSelectedProvider_data() {
@@ -205,12 +413,72 @@ void ConnectionFormTest::registrationLinksOpenTheSelectedProvider() {
     QVERIFY(url.host().endsWith(".azurestaticapps.net"));
     QCOMPARE(url.path(), QString("/guides/%1/").arg(provider));
     auto* issue = child<QPushButton>(dialog, "providerIssueKey");
+    QVERIFY(!issue->isVisible());
+    child<QPushButton>(dialog, "accountIssuanceToggle")->click();
+    QVERIFY(child<QLabel>(dialog, "accountIssuanceDetails")->isVisible());
     QVERIFY(issue->isVisible());
     openedUrl_.clear();
     QDesktopServices::setUrlHandler("https", this, "captureOfficialPage");
     issue->click();
     QDesktopServices::unsetUrlHandler("https");
     QCOMPARE(openedUrl_, QUrl(issuer));
+}
+
+void ConnectionFormTest::clearingTheFormRevokesAnOpenKeyFileChooser() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    for (const auto& name : {"0000000001_appkey.txt", "0000000001_appsecret.txt"}) {
+        QFile file(dir.filePath(name));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write("FAKE_FILE_KEY") > 0);
+    }
+    AccountDialog dialog(true);
+    dialog.show();
+    QVERIFY(chooseService(dialog, "kiwoom"));
+    auto* import = child<QPushButton>(dialog, "importKiwoomKeyFiles");
+    auto* key = child<QLineEdit>(dialog, "credential_app_key");
+    auto* secret = child<QLineEdit>(dialog, "credential_app_secret");
+    QSignalSpy submitted(&dialog, &AccountDialog::submitted);
+    bool picked = false, dismissed = false;
+    const bool nonNative = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+    QTimer::singleShot(0, &dialog, [&] {
+        QPointer<QFileDialog> picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!picker) return;
+        picker->setDirectory(dir.path());
+        const QStringList files{dir.filePath("0000000001_appkey.txt"), dir.filePath("0000000001_appsecret.txt")};
+        auto* names = picker->findChild<QLineEdit*>("fileNameEdit");
+        if (!names) {
+            picker->reject();
+            return;
+        }
+        names->setText(QStringLiteral("\"0000000001_appkey.txt\" \"0000000001_appsecret.txt\""));
+        picked = true;
+        dialog.clearSensitiveInputs();
+        dismissed = !picker || !picker->isVisible();
+        // A delayed result must not repopulate the cleared form.
+        if (picker && picker->isVisible())
+            QMetaObject::invokeMethod(picker, "accept");
+        else if (picker)
+            emit picker->filesSelected(files);
+        if (picker && picker->isVisible()) picker->reject();
+    });
+    import->click();
+    QCoreApplication::processEvents();
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nonNative);
+    QVERIFY(picked);
+    QVERIFY(key->text().isEmpty() && secret->text().isEmpty());
+    QVERIFY(!key->isUndoAvailable() && !secret->isUndoAvailable());
+    QVERIFY(dismissed);
+    // A lock caused by an observer of the first field must also stop the
+    // second file from being applied to the form.
+    connect(key, &QLineEdit::textChanged, &dialog, [&dialog](const QString& value) {
+        if (!value.isEmpty()) dialog.clearSensitiveInputs();
+    });
+    QVERIFY(!dialog.importKiwoomKeyFiles({dir.filePath("0000000001_appkey.txt"),
+                                         dir.filePath("0000000001_appsecret.txt")}));
+    QVERIFY(key->text().isEmpty() && secret->text().isEmpty());
+    QCOMPARE(submitted.size(), 0);
 }
 
 void ConnectionFormTest::kiwoomFilePairIsValidatedBeforeUpdatingEitherField() {
@@ -247,6 +515,7 @@ void ConnectionFormTest::kiwoomFilePairIsValidatedBeforeUpdatingEitherField() {
         if (picker->isVisible()) picker->reject();
     });
     import->click();
+    QCoreApplication::processEvents();
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, hadNonNativeDialogs);
     QVERIFY(selected);
     QCOMPARE(key->text(), QString("FAKE-KEY=="));
@@ -490,6 +759,13 @@ void ConnectionFormTest::phantomSolanaAddressChecksDecodedLength() {
     auto* feedback = child<QLabel>(dialog, "phantomAddressFeedback");
     field->setText(address);
     QCOMPARE(save->isEnabled(), valid);
+    QCOMPARE(feedback->isVisible(), valid);
+    if (!valid && !address.isEmpty()) {
+        QVERIFY(!field->property("error").toBool());
+        QFocusEvent leave(QEvent::FocusOut, Qt::TabFocusReason);
+        QApplication::sendEvent(field, &leave);
+        QVERIFY(field->property("error").toBool());
+    }
     QCOMPARE(feedback->isVisible(), !address.isEmpty());
     QVERIFY(!child<QPushButton>(dialog, "switchPhantomAddressMarket")->isVisible());
     if (!address.isEmpty()) {

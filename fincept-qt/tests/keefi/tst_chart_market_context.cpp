@@ -1,5 +1,6 @@
 #include "keefi/AccountModel.h"
 #include "keefi/ChartMarketContext.h"
+#include "TooltipTestSupport.h"
 #include "keefi/ChartStudyPreferences.h"
 #include "keefi/ChartWorkspace.h"
 #include "keefi/KeefiFonts.h"
@@ -457,6 +458,18 @@ class ChartMarketContextTest : public QObject {
         QCOMPARE(conversion->accessibleName(), context.conversion + QStringLiteral(" · ") + context.premium);
         QVERIFY(conversion->toolTip().contains(context.conversionDetail));
         QVERIFY(conversion->toolTip().contains(context.premiumDetail));
+
+        // Source text is data. Showing it must not create links or fetch images.
+        context.conversionDetail = QStringLiteral("<img src='synthetic:pixel'> 그대로");
+        context.premiumDetail = QStringLiteral("기준 & 시각");
+        context.related[0].detail = QStringLiteral("<a href='synthetic:external'>합성 근거</a>");
+        workspace.setMarketContext(context);
+        const auto conversionTip = keefi::test::projectTooltip(conversion->toolTip());
+        QCOMPARE(conversionTip.text, context.conversionDetail + "\n\n" + context.premiumDetail);
+        QVERIFY(!conversionTip.anchor && !conversionTip.image && conversionTip.resourceRequests == 0);
+        const auto relatedTip = keefi::test::projectTooltip(related->toolTip());
+        QCOMPARE(relatedTip.text, context.related[0].detail);
+        QVERIFY(!relatedTip.anchor && !relatedTip.image && relatedTip.resourceRequests == 0);
     }
 };
 

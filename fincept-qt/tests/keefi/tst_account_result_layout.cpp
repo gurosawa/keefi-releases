@@ -126,6 +126,7 @@ class AccountResultLayoutTest final : public QObject {
     void phantomReadReflectsCurrentResponse_data();
     void phantomReadReflectsCurrentResponse();
     void resultCompactsAfterTallCredentialForm();
+    void slowReadKeepsSavedBadgeAndOffersANextStep();
     void longResultScrollsAndRetryStaysReachable();
 };
 
@@ -224,6 +225,34 @@ void AccountResultLayoutTest::phantomReadReflectsCurrentResponse() {
     QVERIFY(!visibleText().contains(detail));
 }
 
+void AccountResultLayoutTest::slowReadKeepsSavedBadgeAndOffersANextStep() {
+    QTemporaryDir directory;
+    Vault vault(directory.filePath("fake-slow-vault"));
+    QVERIFY(vault.create("Fake Slow Report! 2026"));
+    QVERIFY(vault.addAccount(fakeAccount(), {{"api_key","FakeSlowKey123"},{"secret","FakeSlowSecret123"}},
+                             StorageMode::EncryptedVault));
+    ResultTransport transport;
+    transport.hold = true;
+    PortfolioController portfolio(vault, nullptr, factories(transport));
+    AccountDialog dialog(true);
+    dialog.show();
+    portfolio.setAutomaticRefresh(true);
+    dialog.showConnectionResult(vault.accounts().first().id, &portfolio);
+    auto* badge = dialog.findChild<QLabel*>("accountResultReadBadge");
+    auto* saved = dialog.findChild<QLabel*>("accountResultSavedBadge");
+    auto* next = dialog.findChild<QLabel*>("accountResultNextAction");
+    QVERIFY(badge && saved && next);
+    QTRY_VERIFY_WITH_TIMEOUT(!portfolio.connections().isEmpty() &&
+                             portfolio.connections().first().elapsedMs >= 10000, 17000);
+    QTRY_VERIFY(badge->text().contains("지연") && next->isVisible());
+    QCOMPARE(saved->text(), QStringLiteral("금고에 저장됨"));
+    QVERIFY(next->text().contains("연결 상태 보기"));
+    QVERIFY(!next->text().contains("FakeSlow"));
+    dialog.reject();
+    portfolio.stopReads();
+    QVERIFY(next->text().isEmpty());
+}
+
 void AccountResultLayoutTest::resultCompactsAfterTallCredentialForm() {
     QTemporaryDir directory;
     Vault vault(directory.filePath("fake-layout-vault"));
@@ -258,14 +287,24 @@ void AccountResultLayoutTest::resultCompactsAfterTallCredentialForm() {
     QVERIFY(dialog.width() >= 540 && dialog.width() <= 640);
     QVERIFY(dialog.minimumSizeHint().height() <= 280);
     QVERIFY(secret->text().isEmpty());
-    // The result still confirms the save; how keys are stored moved to the user guide.
-    QVERIFY(result->text().contains(QStringLiteral("저장 완료")));
+    auto* saved = dialog.findChild<QLabel*>("accountResultSavedBadge");
+    auto* read = dialog.findChild<QLabel*>("accountResultReadBadge");
+    QVERIFY(saved && saved->isVisible() && read && read->isVisible());
+    QCOMPARE(saved->text(), QStringLiteral("금고에 저장됨"));
+    QCOMPARE(read->text(), QStringLiteral("잔고 조회 성공"));
     QVERIFY(!result->text().contains(QStringLiteral("암호화")));
     QVERIFY(!result->text().contains(QStringLiteral("원화 평가")));
     QCOMPARE(finish->text(), QStringLiteral("보유 자산 보기"));
     QVERIFY(dialog.rect().contains(QRect(finish->mapTo(&dialog, QPoint()), finish->size())));
     const auto textBottom = result->mapTo(&dialog, QPoint(0, result->heightForWidth(result->width()))).y();
     QVERIFY(finish->mapTo(&dialog, QPoint()).y() - textBottom < 80);
+    dialog.reject();
+    QVERIFY(result->text().isEmpty());
+    // A queued observation can be delivered before deleteLater on close or lock.
+    emit portfolio.changed();
+    QVERIFY(result->text().isEmpty());
+    QVERIFY(dialog.findChild<QLabel*>("accountResultDiagnosticDetail")->text().isEmpty());
+    QVERIFY(dialog.findChild<QLabel*>("accountResultNextAction")->text().isEmpty());
 }
 
 void AccountResultLayoutTest::longResultScrollsAndRetryStaysReachable() {
@@ -292,6 +331,13 @@ void AccountResultLayoutTest::longResultScrollsAndRetryStaysReachable() {
     QTRY_VERIFY(result->text().contains(QStringLiteral("조회 중")));
     portfolio.stopReads();
     QTRY_VERIFY(retry->isVisible());
+    auto* showDiagnostic = dialog.findChild<QPushButton*>("accountResultDiagnosticToggle");
+    auto* diagnostic = dialog.findChild<QLabel*>("accountResultDiagnosticDetail");
+    QVERIFY(showDiagnostic && diagnostic && showDiagnostic->isVisible() && !diagnostic->isVisible());
+    showDiagnostic->click();
+    QVERIFY(diagnostic->isVisible() && diagnostic->text().contains(QStringLiteral("조회 상태")));
+    showDiagnostic->click();
+    QVERIFY(!diagnostic->isVisible());
     QCOMPARE(finish->text(), QStringLiteral("연결 상태 보기"));
     savePreview(dialog, "connection-result-retry.png");
 

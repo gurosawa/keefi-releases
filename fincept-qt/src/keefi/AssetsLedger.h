@@ -3,6 +3,7 @@
 #include "keefi/EarnTracking.h"
 #include "keefi/FundFlowTracking.h"
 #include <QObject>
+#include <QSet>
 #include <memory>
 #include <functional>
 
@@ -51,6 +52,10 @@ class AssetsLedger final : public QObject {
     // discard it without a callback. Completion runs on this object's thread.
     // Ciphertext I/O is off-thread; authentication/filtering yields between files.
     void readWindowAsync(qint64 fromMs, qint64 toMs, HistoryWindowCallback);
+    // An import can name an order in a closed or archived ledger. Return only
+    // IDs that appeared in the supplied file. Shares cancellation with window reads.
+    using MatchingIdsCallback = std::function<void(bool, QList<AssetRecordId>, QString)>;
+    void readMatchingIdsAsync(QSet<QString> candidates, MatchingIdsCallback);
     void cancelWindowRead();
     bool isWriting() const;
     QList<AssetSnapshot> snapshots() const;
@@ -85,6 +90,8 @@ class AssetsLedger final : public QObject {
   private:
     struct Private;
     std::unique_ptr<Private> d_;
+    void beginRead(qint64 fromMs, qint64 toMs, HistoryWindowCallback,
+                   QSet<QString> candidates, MatchingIdsCallback);
     void readWindowStep();
     void finishWindowRead(bool success,const QString& error);
     bool persistAsync(SecureBuffer&& candidate,const QString& archivePath,const QByteArray& archiveBytes,QString* error,quint64 receipt=0);

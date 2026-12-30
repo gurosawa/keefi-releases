@@ -39,6 +39,7 @@ public:
         std::function<TradingTransport*()> earn;
         std::function<TradingTransport*()> flow;
         std::function<qint64()> wallClockMs; // Coin performance "now"; tests pin it.
+        std::function<qint64(qint64)> dayEndMs; // End of the KST day holding that moment; tests bring it closer.
     };
     explicit PortfolioController(Vault&,QObject* = nullptr,Factories = {});
     ~PortfolioController() override;
@@ -52,6 +53,7 @@ public:
     void suspend(const QString&,bool);
     QList<PortfolioConnection> connections() const;
     QList<AssetSnapshot> snapshots() const;
+    DayClose lastDayClose() const;
     std::optional<WalletReadSummary> completedWalletRead(const QString& connectionId) const;
     QList<AssetQuote> quotes() const;
     QList<AssetQuote> quotesForPair(const QString& base, const QString& currency) const;
@@ -96,6 +98,7 @@ signals:
     void changed();
     void assetsChanged();
     void aboutToReset();
+    void midnightClockWrong(qint64 atMs); // Nothing read around that midnight can be relied on.
     void dayHistoryChanged();
     void coinPerformanceChanged();
 private:

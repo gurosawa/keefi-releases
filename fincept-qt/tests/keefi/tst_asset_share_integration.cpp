@@ -93,6 +93,7 @@ private slots:
         QTest::addColumn<bool>("completeBeforeLock");QTest::addColumn<bool>("withToday");QTest::addColumn<bool>("delayed");
         QTest::newRow("ready")<<true<<false<<false;QTest::newRow("waiting")<<false<<false<<false;
         QTest::newRow("today-after-midnight")<<true<<true<<false;QTest::newRow("delayed-public")<<true<<false<<true;
+        QTest::newRow("today-after-cached-valuation")<<true<<true<<false;
     }
     void selectedHoldingStaysScopedAndLockRevokesLatePublicReplies(){
         QFETCH(bool,completeBeforeLock);QFETCH(bool,withToday);QFETCH(bool,delayed);QTemporaryDir temporary;Vault vault(temporary.filePath("synthetic.bin"));
@@ -151,6 +152,16 @@ private slots:
         QVERIFY2(share,"My Assets needs its own public-price asset card entry");QVERIFY(share->isVisible());
         // The card freezes the comparison at opening; later public callbacks can
         // advance the controller's cache without rewriting that private input.
+        if (QByteArray(QTest::currentDataTag())=="today-after-cached-valuation") {
+            // A clock tick can advance the comparison without a new balance
+            // or quote. Sharing must revalue the same selection before capture.
+            const auto previous=QDateTime::currentMSecsSinceEpoch();
+            QTRY_VERIFY(QDateTime::currentMSecsSinceEpoch()>previous);
+            const auto at=QDateTime::currentMSecsSinceEpoch();
+            portfolio.requestDayHistory({},at);
+            QTRY_VERIFY(!portfolio.dayHistoryBusy());
+            QCOMPARE(portfolio.dayHistoryResult().contributions.comparison.toMs,at);
+        }
         const auto expectedToday=portfolio.dayHistoryResult().contributions.comparison;
         if(withToday){QVERIFY(expectedToday.available);QCOMPARE(expectedToday.difference,QString("600000"));}
         share->click();
@@ -166,6 +177,7 @@ private slots:
             QCOMPARE(snapshot.personal->currency,QString("KRW"));
             QCOMPARE(snapshot.market.availability,delayed?ChartShareAvailability::Stale:ChartShareAvailability::Ready);
             if(withToday){QVERIFY(snapshot.personal->today);QCOMPARE(snapshot.personal->today->difference,QString("400000"));
+                QVERIFY(snapshot.personal->observedAtMs>=expectedToday.toMs);
                 QCOMPARE(snapshot.personal->today->fromMs,expectedToday.fromMs);
                 QCOMPARE(snapshot.personal->today->toMs,expectedToday.toMs);}
             else QVERIFY(!dialog->options().includeTodayObservation);

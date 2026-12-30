@@ -1,5 +1,6 @@
 #include "keefi/TradingTransport.h"
 #include "keefi/ResponseJournal.h"
+#include "keefi/ReportRequests.h"
 #include "keefi/PublicEquityBoard.h"
 #include "keefi/PublicMarketHistory.h"
 #include "keefi/MarketMetrics.h"
@@ -314,6 +315,8 @@ bool NetworkTradingTransport::allowed(const RequestSpec& request) {
         // Permit known reads only. Existing route/verb/body validation below
         // still prevents a mutation disguised as a read operation.
         switch (request.operation) {
+        case Operation::FillHistory: case Operation::ReportIncome: case Operation::FundingHistory:
+            return report::allowedReportRead(request);
         case Operation::Time: case Operation::Markets: case Operation::Rules:
         case Operation::Quote: case Operation::Depth: case Operation::Reference:
         case Operation::AveragePrice: case Operation::AssetFilters: case Operation::Account:

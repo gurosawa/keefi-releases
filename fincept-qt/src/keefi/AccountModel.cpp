@@ -150,6 +150,14 @@ bool AccountModel::fromJson(const QJsonObject& obj, AccountRecord* record, QStri
 AccountModel::AccountModel(Vault* vault, QObject* parent) : QAbstractListModel(parent), vault_(vault) {
     Q_ASSERT(vault_);
     connect(vault_, &Vault::accountsChanged, this, &AccountModel::refresh);
+    connect(vault_, &Vault::accountAliasChanged, this, [this](const QString& id, const QString& alias) {
+        for (int row = 0; row < records_.size(); ++row) {
+            if (records_[row].id != id) continue;
+            records_[row].alias = alias;
+            emit dataChanged(index(row), index(row), {Qt::DisplayRole, AliasRole});
+            break;
+        }
+    });
     refresh();
 }
 

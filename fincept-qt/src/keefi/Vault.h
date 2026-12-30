@@ -66,6 +66,7 @@ class Vault final : public QObject {
     bool withAssetsLedgerKey(bool createIfMissing, const std::function<void(const SecureBuffer&)>&,
                              QString* error = nullptr);
     bool removeAccount(const QString& id, QString* error = nullptr);
+    bool renameAccount(const QString& id, const QString& alias, QString* error = nullptr);
     bool replaceCredentials(const QString& id, const QMap<QString, QString>& credentials,
                             QString* error = nullptr);
     bool replaceCredentials(const QString& id, const QMap<QString, QString>& credentials,
@@ -98,6 +99,8 @@ class Vault final : public QObject {
     void locked();
     void stateChanged();
     void accountsChanged();
+    // Metadata-only edits must not invalidate active broker sessions or balances.
+    void accountAliasChanged(const QString& id, const QString& alias);
 
   private:
     bool replaceCredentialsImpl(const QString&, const QMap<QString, QString>&, const QString&, bool, QString*);

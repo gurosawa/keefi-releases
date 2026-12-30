@@ -33,6 +33,8 @@ QPushButton* button(const QString& text, const char* name, QWidget* parent) {
     auto* result = new QPushButton(text, parent);
     result->setObjectName(name);
     result->setMinimumHeight(36);
+    result->setFocusPolicy(Qt::StrongFocus);
+    result->setCursor(Qt::PointingHandCursor);
     return result;
 }
 

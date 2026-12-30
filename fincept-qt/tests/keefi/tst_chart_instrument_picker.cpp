@@ -79,7 +79,7 @@ void ChartInstrumentPickerTest::smallWindowKeepsFeedbackAndActionsOutsideTheResu
     Transport transport;ChartInstrumentCatalog binance(&transport);binance.ensure("binance");transport.reply(0,binanceMarkets());
     ChartInstrumentPicker picker(nullptr,nullptr,&binance);
     picker.setStyleSheet(KeefiTheme::localStyleSheet(&picker));
-    picker.setFeedback(QStringLiteral("주식 차트는 계좌·연결에서 증권사를 연결하면 볼 수 있어요. 관심 목록에는 먼저 추가할 수 있어요."));
+    picker.setFeedback(QStringLiteral("주식 차트는 내 계좌에서 증권사를 연결하면 볼 수 있어요. 관심 목록에는 먼저 추가할 수 있어요."));
     picker.resize(540,440);picker.show();QTest::qWait(25);
     auto* rows=picker.findChild<QTreeWidget*>("chartInstrumentResults");
     auto* status=picker.findChild<QLabel*>("chartInstrumentStatus");

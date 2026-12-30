@@ -1,3 +1,4 @@
+#include "keefi/AccountBinding.h"
 #include "keefi/IdentityCompatibility.h"
 #include "keefi/FundFlowCollector.h"
 #include "keefi/AssetsLedger.h"
@@ -11,17 +12,6 @@
 
 namespace keefi {
 namespace {
-QString binding(const AccountRecord& account, const CredentialSet& credentials) {
-    QCryptographicHash h(QCryptographicHash::Sha256); h.addData(identityDomain(IdentityDomain::CurrentAssetsCredentialBinding));
-    for (const auto& part : {account.provider, account.environment, account.market, account.region}) {
-        const auto b = part.toUtf8(); h.addData(QByteArray::number(b.size())); h.addData(":"); h.addData(b);
-    }
-    for (const auto& [name, value] : credentials) {
-        h.addData(name.toUtf8()); h.addData(":"); h.addData(QByteArray::number(value.size())); h.addData(":");
-        h.addData(QByteArrayView(reinterpret_cast<const char*>(value.data()), qsizetype(value.size())));
-    }
-    return QString::fromLatin1(h.result().toHex());
-}
 QString errorText(const QString& code, bool upbit) {
     if (code == "PERMISSION") return upbit ? "업비트 키에 입금·출금 조회 권한이 없어요. 업비트 API 키에 [입금조회]·[출금조회]를 추가해 주세요."
                                            : "바이낸스 키의 읽기 권한을 확인해 주세요.";
@@ -87,7 +77,7 @@ struct FundFlowCollector::Private {
         if (!upbit() && (qAbs(serverNow - now()) > 120000 || jobs.first().query.throughMs > serverNow)) { fail("CLOCK_SKEW"); return; }
         RequestSpec r; QString error; bool matching = false;
         const bool borrowed = vault.withCredentials(account.id, [&](const CredentialSet& c) {
-            matching = binding(account, c) == state.binding;
+            matching = assetsCredentialBinding(account, c) == state.binding;
             if (matching) r = FundFlowProtocol::request(jobs.first().query, c, serverNow, &error);
         }, &error);
         if (!borrowed || !matching) { fail("BINDING"); return; }

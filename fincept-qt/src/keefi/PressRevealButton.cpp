@@ -44,16 +44,31 @@ PressRevealButton::PressRevealButton(QLineEdit* field, QWidget* parent) : QToolB
     setAccessibleDescription(tr("버튼을 누르고 있는 동안만 이 입력란의 내용을 표시합니다. 놓으면 다시 가립니다."));
     setFocusPolicy(Qt::StrongFocus);
     setAutoRepeat(false);
-    if (field_) {
-        field_->setEchoMode(QLineEdit::Password);
-        field_->installEventFilter(this);
+    setCursor(Qt::PointingHandCursor);
+    if (field) {
+        field->setEchoMode(QLineEdit::Password);
+        field->installEventFilter(this);
+        connect(field, &QObject::destroyed, this, [this] {
+            field_.clear();
+            conceal();
+            setEnabled(false);
+        });
+    } else {
+        setEnabled(false);
     }
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
         if (state != Qt::ApplicationActive) conceal();
     });
 }
 
-PressRevealButton::~PressRevealButton() { conceal(); }
+PressRevealButton::~PressRevealButton() {
+    if (auto* field = editor()) field->removeEventFilter(this);
+    conceal();
+}
+
+QLineEdit* PressRevealButton::editor() const {
+    return qobject_cast<QLineEdit*>(field_.data());
+}
 
 void PressRevealButton::setInlineEye() {
     inline_ = true;
@@ -70,28 +85,30 @@ void PressRevealButton::setInlineEye() {
         QToolButton:disabled { background: transparent; }
     )"));
     bindThemePresentation(this, [this] { setIcon(eyeIcon(devicePixelRatioF())); });
-    if (field_) field_->setTextMargins(0, 0, TextClearance, 0);
+    if (auto* field = editor()) field->setTextMargins(0, 0, TextClearance, 0);
     place();
     raise();
 }
 
 void PressRevealButton::place() {
-    if (!inline_ || !field_ || field_->parentWidget() != parentWidget()) return;
-    move(field_->x() + field_->width() - width() - InlineInset, field_->y() + (field_->height() - height()) / 2);
+    auto* field = editor();
+    if (!inline_ || !field || field->parentWidget() != parentWidget()) return;
+    move(field->x() + field->width() - width() - InlineInset, field->y() + (field->height() - height()) / 2);
 }
 
 void PressRevealButton::reveal() {
-    if (!field_ || !isEnabled() || !field_->isEnabled()) return;
+    auto* field = editor();
+    if (!field || !isEnabled() || !field->isEnabled()) return;
     revealing_ = true;
     setDown(true);
-    field_->setEchoMode(QLineEdit::Normal);
+    field->setEchoMode(QLineEdit::Normal);
 }
 
 void PressRevealButton::conceal() {
     revealing_ = false;
     heldKey_ = 0;
     setDown(false);
-    if (field_) field_->setEchoMode(QLineEdit::Password);
+    if (auto* field = editor()) field->setEchoMode(QLineEdit::Password);
 }
 
 // The base press machinery is bypassed on purpose: QAbstractButton re-arms the
@@ -167,10 +184,14 @@ bool PressRevealButton::event(QEvent* event) {
 }
 
 bool PressRevealButton::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == field_ && (event->type() == QEvent::Resize || event->type() == QEvent::Move)) place();
-    if (watched == field_ && (event->type() == QEvent::Hide ||
-                              (event->type() == QEvent::EnabledChange && !field_->isEnabled())))
-        conceal();
+    if (watched == field_.data()) {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Move) place();
+        if (event->type() == QEvent::Hide) conceal();
+        if (event->type() == QEvent::EnabledChange) {
+            const auto* field = editor();
+            if (!field || !field->isEnabled()) conceal();
+        }
+    }
     return QToolButton::eventFilter(watched, event);
 }
 

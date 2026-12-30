@@ -1,4 +1,5 @@
 #include "keefi/ChartInstrumentPicker.h"
+#include "keefi/ActionControls.h"
 #include "keefi/ChartInstrumentCatalog.h"
 #include "keefi/PublicMarketCatalog.h"
 #include "keefi/PublicEquityBoard.h"
@@ -128,6 +129,7 @@ ChartInstrumentPicker::ChartInstrumentPicker(PublicMarketCatalog* upbit,PublicEq
     auto* actions=new QHBoxLayout;
     const auto action=[this,actions](const QString& text,const QString& name){auto* button=new QPushButton(text,this);button->setObjectName(name);button->setMinimumSize(44,44);actions->addWidget(button);return button;};
     d_->representatives=action(tr("대표 종목으로 새 목록"),"chartInstrumentAddRepresentatives");actions->addStretch();d_->add=action(tr("관심에 추가"),"chartInstrumentAdd");d_->open=action(tr("차트 열기"),"chartInstrumentOpen");auto* close=action(tr("닫기"),"chartInstrumentClose");layout->addLayout(actions);
+    setActionRole(d_->open, ActionRole::Primary);
     connect(close,&QPushButton::clicked,this,&QDialog::reject);
     connect(search,&QLineEdit::textChanged,this,[this]{d_->render();});
     connect(tree,&QTreeWidget::currentItemChanged,this,[this]{d_->controls();});

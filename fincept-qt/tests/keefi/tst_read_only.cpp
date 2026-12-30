@@ -1,4 +1,6 @@
 #include "keefi/BuildPolicy.h"
+#include "keefi/ResponseJournal.h"
+#include <QUrlQuery>
 #include "keefi/LocalWindow.h"
 #include "keefi/TradingController.h"
 #include "keefi/FuturesTradingController.h"
@@ -56,6 +58,93 @@ public:
 class ReadOnlyTest final : public QObject {
     Q_OBJECT
 private slots:
+    void reportReadersUseOnlyExplicitAuthenticatedRoutes_data() {
+        QTest::addColumn<QString>("provider");
+        QTest::addColumn<QString>("market");
+        QTest::addColumn<QString>("region");
+        QTest::addColumn<int>("operation");
+        QTest::addColumn<QString>("subtype");
+        QTest::addColumn<QString>("path");
+        QTest::newRow("binance-trades")<<"binance-usdm"<<""<<""<<int(Operation::FillHistory)<<""<<"/fapi/v1/userTrades";
+        QTest::newRow("binance-income")<<"binance-usdm"<<""<<""<<int(Operation::ReportIncome)<<""<<"/fapi/v1/income";
+        for (const auto& family : QStringList{"SPOT","SWAP","FUTURES"})
+            QTest::newRow(qPrintable("okx-"+family))<<"okx"<<family<<"global"<<int(Operation::FillHistory)<<""<<"/api/v5/trade/fills-history";
+        for (const auto& region : QStringList{"us","eea"})
+            QTest::newRow(qPrintable("regional-"+region))<<"okx"<<"SPOT"<<region<<int(Operation::FillHistory)<<""<<"/api/v5/trade/fills-history";
+        for (const auto& family : QStringList{"SWAP","FUTURES"})
+            for (const auto& sub : QStringList{"173","174"})
+                QTest::newRow(qPrintable("funding-"+family+"-"+sub))<<"okx"<<family<<"global"<<int(Operation::FundingHistory)<<sub<<"/api/v5/account/bills-archive";
+    }
+    void reportReadersUseOnlyExplicitAuthenticatedRoutes() {
+        QFETCH(QString,provider); QFETCH(QString,market); QFETCH(QString,region);
+        QFETCH(int,operation); QFETCH(QString,subtype); QFETCH(QString,path);
+        const auto op = Operation(operation);
+        test::ReadFixture fixture(provider);
+        fixture.account.region=region;
+        if (provider=="okx" && market!="SPOT") fixture.account.market="okx_futures";
+        CredentialSet credentials;
+        for (auto i=fixture.credentials.cbegin(); i!=fixture.credentials.cend(); ++i)
+            credentials.emplace(i.key(),SecureBuffer::fromUtf8(i.value()));
+        OrderInput input;
+        input.startTimeMs=1792000000000LL; input.endTimeMs=input.startTimeMs+86400000-1;
+        if (provider=="okx") {
+            input.historyInstrumentType=market; input.historySubtype=subtype; input.cursor="987654321012345678";
+        } else if (op==Operation::FillHistory) input.symbol="BTCUSDT";
+        const auto build = [&](const OrderInput& details) {
+            return provider=="okx" ? OkxAdapter(fixture.account).build(op,fixture.account,details,credentials,1792100000000LL,nullptr)
+                : BinanceUsdmAdapter(fixture.account).build(op,fixture.account,details,credentials,1792100000000LL,nullptr);
+        };
+        const auto good = build(input);
+        QCOMPARE(good.method,QByteArray("GET")); QCOMPARE(good.url.path(),path);
+        QVERIFY(!isMutation(good.operation) && good.authenticated && good.body.isEmpty());
+        QVERIFY(NetworkTradingTransport::allowed(good));
+        ResponseJournal::setEnabled(true);
+        HttpResult privateBody; privateBody.status=200; privateBody.body="FAKE_REPORT_TRANSACTION";
+        ResponseJournal::recordTrading(op,good.method,good.url,true,privateBody);
+        const bool omitted=ResponseJournal::entries().isEmpty(); ResponseJournal::setEnabled(false);
+        QVERIFY(omitted);
+        const auto reject = [&](const RequestSpec& spec) { return !NetworkTradingTransport::allowed(spec); };
+        for (const auto& method : QList<QByteArray>{"POST","DELETE","PUT","PATCH","HEAD"}) {
+            auto bad=good; bad.method=method; QVERIFY(reject(bad));
+        }
+        auto bad=good; bad.body="{}"; QVERIFY(reject(bad));
+        bad=good; bad.url.setHost("example.invalid"); QVERIFY(reject(bad));
+        bad=good; bad.url.setPath(path+"/"); QVERIFY(reject(bad));
+        bad=good; bad.url.setPath(provider=="okx"?"/api/v5/trade/order":"/fapi/v1/order"); QVERIFY(reject(bad));
+        bad=good; bad.url.setPort(444); QVERIFY(reject(bad));
+        bad=good; bad.url.setScheme("http"); QVERIFY(reject(bad));
+        bad=good; bad.url.setUserName("not-allowed"); QVERIFY(reject(bad));
+        bad=good; bad.url.setFragment("x"); QVERIFY(reject(bad));
+        bad=good; bad.headers.clear(); QVERIFY(reject(bad));
+        bad=good; bad.headers["Authorization"]="fake"; QVERIFY(reject(bad));
+        bad=good; bad.authenticated=false; QVERIFY(reject(bad));
+        bad=good; bad.operation=Operation::History; QVERIFY(reject(bad));
+        bad=good; bad.url.setQuery(good.url.query()+"&limit=1"); QVERIFY(reject(bad));
+        bad=good; bad.url.setQuery(good.url.query()+"&side=BUY"); QVERIFY(reject(bad));
+        const auto rejectField = [&](const QString& field, const QString& value) {
+            auto altered=good; QUrlQuery query(good.url); query.removeAllQueryItems(field);
+            if (!value.isNull()) query.addQueryItem(field,value);
+            altered.url.setQuery(query);
+            return reject(altered);
+        };
+        QVERIFY(rejectField("limit","1001"));
+        QVERIFY(rejectField("limit",{}));
+        auto invalid=input; invalid.endTimeMs+=7LL*86400000; QVERIFY(build(invalid).url.isEmpty());
+        if (provider=="okx") {
+            QVERIFY(rejectField("instType","MARGIN")); QVERIFY(rejectField("after","-1"));
+            auto crossMarket=input;
+            crossMarket.historyInstrumentType = market=="SPOT" ? "SWAP" : "SPOT";
+            QVERIFY(build(crossMarket).url.isEmpty());
+            QVERIFY(rejectField("begin","invalid")); QVERIFY(rejectField("end","12"));
+            QVERIFY(rejectField("subType","1"));
+            if (market!="SPOT") { bad=good; bad.url.setHost("eea.okx.com"); QVERIFY(reject(bad)); }
+        } else {
+            QVERIFY(rejectField("symbol","A/B")); QVERIFY(rejectField("timestamp","0"));
+            QVERIFY(rejectField("signature","fake")); QVERIFY(rejectField("recvWindow","60000"));
+            QVERIFY(rejectField("startTime","1793000000000"));
+            if (op==Operation::FillHistory) QVERIFY(rejectField("symbol",{}));
+        }
+    }
     void accountScreenRecoversFailedBrokerAuthentication_data() {
         QTest::addColumn<QString>("provider"); QTest::addColumn<bool>("expired");
         for(const auto& provider:QStringList{"toss","kiwoom"})for(bool expired:{false,true})
@@ -305,12 +394,12 @@ private slots:
         AccountRecord a; a.provider = "binance"; a.alias = "가짜 조회 계좌";
         a.environment = "live"; a.market = "spot"; a.currency = "USDT";
         QVERIFY(vault.addAccount(a, {{"api_key", "FakeKeyOnly123"}, {"secret", "FakeSecretOnly123"}}, StorageMode::EncryptedVault));
-        auto* transport = new FakeAssetTransport;
-        TradingController controller(vault, transport);
+        FakeAssetTransport transport;
+        TradingController controller(vault, &transport);
         QVERIFY(controller.selectAccount(vault.accounts().first().id));
         QVERIFY(controller.refreshAssets());
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 5000);
-        QVERIFY2(transport->sent >= 2, qPrintable(controller.status()));
+        QVERIFY2(transport.sent >= 2, qPrintable(controller.status()));
         QCOMPARE(controller.balances().size(), 1);
         QCOMPARE(controller.balances().first().locked, QString("0.5"));
         AccountModel accounts(&vault); LocalWindow window(vault, accounts);

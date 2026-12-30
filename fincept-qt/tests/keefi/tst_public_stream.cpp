@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTest>
+#include <QThread>
 #include <QTimer>
 #include <QUrlQuery>
 using namespace keefi;
@@ -69,6 +70,59 @@ private slots:
         emit fake->received(tick("KRW-BTC","101",at+1));emit fake->received(tick("KRW-BTC","90",at));
         QTest::qWait(1100);QCOMPARE(deliveries,1);QCOMPARE(received.first().quote.evidence.receivedAtMs,receipt);
         stream.setMarkets({});emit fake->received(tick("KRW-BTC","102",at+2));QTest::qWait(1100);QCOMPARE(deliveries,1);
+    }
+    void severalPricesOfOneInstantAreNoFault(){
+        // One order often trades at several prices within a millisecond. The exchange names them in their order.
+        auto socket=std::make_unique<FakeSocket>();auto* fake=socket.get();PublicQuoteStream stream(PublicQuoteStream::Provider::Upbit,std::move(socket));
+        QStringList seen;connect(&stream,&PublicQuoteStream::ticks,this,[&](const auto& batch){for(const auto& row:batch)seen<<row.quote.price;seen<<"|";});
+        stream.setMarkets({"KRW-BTC","KRW-ETH"});QTRY_COMPARE(fake->urls.size(),1);emit fake->connected();const int aborted=fake->aborted;
+        const auto at=QDateTime::currentMSecsSinceEpoch()-100;const auto epoch=stream.streamEpoch();
+        for(const auto* price:{"100","102","101"})emit fake->received(tick("KRW-BTC",price,at));
+        emit fake->received(tick("KRW-BTC","99",at-1));emit fake->received(tick("KRW-ETH","50",at));
+        QTRY_COMPARE_WITH_TIMEOUT(seen,QStringList({"101","50","|"}),1500);
+        // A round may end between two of them. The same price once more is none.
+        emit fake->received(tick("KRW-BTC","101.0",at));emit fake->received(tick("KRW-ETH","51",at));
+        QTRY_COMPARE_WITH_TIMEOUT(seen,QStringList({"101","50","|","51","|"}),1500);
+        QCOMPARE(fake->aborted,aborted);QCOMPARE(fake->urls.size(),1);QCOMPARE(stream.streamEpoch(),epoch);
+    }
+    void aBreakLosesNoPrice(){
+        auto socket=std::make_unique<FakeSocket>();auto* fake=socket.get();PublicQuoteStream stream(PublicQuoteStream::Provider::Upbit,std::move(socket));
+        QStringList seen;bool leave=false;
+        connect(&stream,&PublicQuoteStream::changed,this,[&]{seen<<(stream.status().contains("끊김")?"break":"state");});
+        connect(&stream,&PublicQuoteStream::ticks,this,[&](const auto& batch){for(const auto& row:batch)seen<<row.quote.price;if(leave)stream.setMarkets({});});
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
+        stream.setMarkets({"KRW-BTC","KRW-ETH"});QTRY_COMPARE(fake->urls.size(),1);emit fake->connected();seen.clear();
+        const auto at=now()-100;emit fake->received(tick("KRW-BTC","100",at));emit fake->received(tick("KRW-ETH","50",at));QVERIFY(seen.isEmpty());
+        // Whoever shows the connection learns of the break last.
+        emit fake->failed();QCOMPARE(seen,QStringList({"100","50","break"}));
+        QTRY_COMPARE_WITH_TIMEOUT(fake->urls.size(),2,1500);emit fake->connected();seen.clear();
+        emit fake->received(tick("KRW-BTC","100",at)); // Known.
+        emit fake->received(tick("KRW-ETH","51",at+1));
+        // Taking them may end the subscription. Then there is no connection to report on or to open again.
+        leave=true;emit fake->failed();QCOMPARE(seen,QStringList({"51","state"}));QVERIFY(stream.status().isEmpty());
+        leave=false;stream.setMarkets({"KRW-BTC"});QTRY_COMPARE(fake->urls.size(),3);emit fake->connected();seen.clear();
+        emit fake->received(tick("KRW-BTC","101",at+2));stream.setMarkets({}); // Nobody wants it any more.
+        emit fake->failed();QTest::qWait(1200);QCOMPARE(seen,QStringList({"state"}));QCOMPARE(fake->urls.size(),3);
+    }
+    void theLastPriceOfADayIsNeverReplacedUnseen(){
+        qint64 midnight=QDateTime::currentMSecsSinceEpoch()+60000;
+        auto socket=std::make_unique<FakeSocket>();auto* fake=socket.get();
+        PublicQuoteStream stream(PublicQuoteStream::Provider::Upbit,std::move(socket),nullptr,
+            [&](qint64 at){return at<midnight?midnight:midnight+86400000;});
+        QStringList seen;connect(&stream,&PublicQuoteStream::ticks,this,[&](const auto& batch){for(const auto& row:batch)seen<<row.quote.price;seen<<"|";});
+        stream.setMarkets({"KRW-BTC","KRW-ETH","KRW-SOL"});QTRY_COMPARE(fake->urls.size(),1);emit fake->connected();
+        const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
+        const auto passed=[&](qint64 at){while(now()<=at)QThread::msleep(1);};
+        emit fake->received(tick("KRW-BTC","100",now()));passed(now());emit fake->received(tick("KRW-BTC","101",now()));
+        emit fake->received(tick("KRW-ETH","50",now()));QVERIFY(seen.isEmpty());
+        midnight=now();passed(midnight); // It falls within this second.
+        emit fake->received(tick("KRW-SOL","9",now()));QVERIFY(seen.isEmpty()); // Takes nobody's place.
+        emit fake->received(tick("KRW-BTC","102",now()));QCOMPARE(seen,QStringList({"101","50","9","|"}));
+        emit fake->received(tick("KRW-ETH","51",now()));passed(now());emit fake->received(tick("KRW-ETH","52",now()));
+        QTRY_COMPARE_WITH_TIMEOUT(seen,QStringList({"101","50","9","|","102","52","|"}),1500);
+        // The clock of the exchange may be the first to reach the next day.
+        midnight=now()+1000;emit fake->received(tick("KRW-BTC","103",now()));
+        emit fake->received(tick("KRW-BTC","104",midnight+100));QCOMPARE(seen.last(),"|");QCOMPARE(seen.at(seen.size()-2),"103");
     }
     void utcDayTurnoverIsSeparateOptionalAndEpochBounded(){
         auto socket=std::make_unique<FakeSocket>();auto* fake=socket.get();
@@ -184,6 +238,21 @@ private slots:
         QTRY_COMPARE(fake->urls.size(),1);emit fake->connected();QVERIFY(fake->sent.first().contains("bnbusdt@miniTicker"));QVERIFY(!fake->sent.first().contains("badusdt"));
         emit fake->received(tick("BNBUSDT","2.5",now,true));QTRY_VERIFY_WITH_TIMEOUT(std::any_of(received.cbegin(),received.cend(),[](const AssetQuote& q){return q.baseAsset=="BNB";}),1500);
         QCOMPARE(prices.report().unsupported,2);prices.clear();const auto count=received.size();emit fake->received(tick("BNBUSDT","3",now+1,true));QTest::qWait(1100);QCOMPARE(received.size(),count);
+    }
+    void everyPriceOfAFasterClockIsPassedOnInItsTime(){
+        CatalogueTransport transport;PublicKrwPrices prices(&transport);const auto now=[]{return QDateTime::currentMSecsSinceEpoch();};
+        prices.setPublicQuotes({quote("BTC","KRW","1",now()-10)},{"KRW-BTC"});
+        prices.refresh({snapshot("BTC",now())});QTRY_VERIFY(!prices.busy());
+        QStringList seen;bool early=false;
+        connect(&prices,&PublicKrwPrices::completed,this,[&](const auto& quotes){for(const auto& q:quotes){seen<<q.price;early|=q.evidence.sourceTimeMs>now();}});
+        // Up to two seconds of prices can be waiting. The last one before a midnight may be any of them.
+        const auto at=now();
+        for(int i=1;i<=4;++i){auto next=quote("BTC","KRW",QString::number(i+1),at);next.evidence.sourceTimeMs=at+150*i;prices.setPublicQuotes({next},{});}
+        QVERIFY(seen.isEmpty());QTRY_COMPARE_WITH_TIMEOUT(seen,QStringList({"2","3","4","5"}),1500);QVERIFY(!early);
+        // One that can be used at once may come before a waiting one was looked at again.
+        seen.clear();auto waiting=quote("BTC","KRW","6",now());waiting.evidence.sourceTimeMs+=40;prices.setPublicQuotes({waiting},{});
+        QVERIFY(seen.isEmpty());while(now()<=waiting.evidence.sourceTimeMs+1)QThread::msleep(1);
+        prices.setPublicQuotes({quote("BTC","KRW","7",now())},{});QCOMPARE(seen,QStringList({"6","7"}));QVERIFY(!early);
     }
     void crossPriceRequiresBothLegsAndKeepsEvidence_data(){
         QTest::addColumn<QString>("fault");for(const auto& f:{"fresh","stale-coin","stale-fx","missing-fx","future-fx","conflict","direct","stale-direct"})QTest::newRow(f)<<QString(f);

@@ -18,7 +18,12 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <optional>
-#include <sys/resource.h>
+#ifdef Q_OS_WIN
+#  include <QtCore/qt_windows.h>
+#  include <psapi.h>
+#else
+#  include <sys/resource.h>
+#endif
 
 namespace keefi {
 namespace {
@@ -594,11 +599,33 @@ void CollectorRuntime::stop() {
 
 QJsonObject CollectorRuntime::summary() const {
     auto out = d_->store ? d_->statusObject() : QJsonObject{};
+#ifdef Q_OS_WIN
+    const auto self = GetCurrentProcess();
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (GetProcessTimes(self, &created, &exited, &kernel, &user)) {
+        const auto seconds = [](FILETIME value) {
+            const auto ticks = (quint64(value.dwHighDateTime) << 32) | value.dwLowDateTime;
+            return double(ticks) / 10000000.0;
+        };
+        out.insert("cpuUserSeconds", seconds(user));
+        out.insert("cpuSystemSeconds", seconds(kernel));
+    }
+    PROCESS_MEMORY_COUNTERS memory{};
+    memory.cb = sizeof(memory);
+    if (GetProcessMemoryInfo(self, &memory, memory.cb))
+        out.insert("maxResidentBytes", qint64(memory.PeakWorkingSetSize));
+#else
     rusage usage{};
-    getrusage(RUSAGE_SELF, &usage);
-    out.insert("cpuUserSeconds", double(usage.ru_utime.tv_sec) + usage.ru_utime.tv_usec / 1e6);
-    out.insert("cpuSystemSeconds", double(usage.ru_stime.tv_sec) + usage.ru_stime.tv_usec / 1e6);
-    out.insert("maxResidentBytes", qint64(usage.ru_maxrss)); // macOS reports bytes.
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+        out.insert("cpuUserSeconds", double(usage.ru_utime.tv_sec) + usage.ru_utime.tv_usec / 1e6);
+        out.insert("cpuSystemSeconds", double(usage.ru_stime.tv_sec) + usage.ru_stime.tv_usec / 1e6);
+#  ifdef Q_OS_LINUX
+        out.insert("maxResidentBytes", qint64(usage.ru_maxrss) * 1024); // KiB on Linux.
+#  else
+        out.insert("maxResidentBytes", qint64(usage.ru_maxrss)); // Bytes on macOS.
+#  endif
+    }
+#endif
     out.insert("elapsedSeconds", double(d_->now() - d_->startedAtMs) / 1000.0);
     return out;
 }

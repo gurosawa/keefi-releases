@@ -62,6 +62,58 @@ class AssetsTests final:public QObject {
         QCOMPARE(result.snapshots.size(),2);QCOMPARE(result.snapshots.first().id,QString("archive"));
         QCOMPARE(read(path),before);QCOMPARE(QDir(dir.path()).entryList(QDir::Files|QDir::Hidden),files);QVERIFY(!reader.isOpen());
     }
+    void journalImportMatchesOnlyRequestedIdsAcrossClosedArchives() {
+        QTemporaryDir dir;
+        Vault vault(dir.filePath("vault"));
+        QVERIFY(vault.create(Password));
+        const auto path=dir.filePath("assets.keefi");
+        const auto archived=path+".archive-fake.keefi";
+        AssetsLedger current(&vault,path), prior(&vault,archived);
+        QVERIFY(current.open(true));
+        AssetOrderObservation order;
+        order.accountScope="FAKE_ACCOUNT_SCOPE_ONLY";
+        order.provider="fake"; order.market="spot"; order.orderId="synthetic-order";
+        order.observedAtMs=Start; order.side="buy"; order.type="limit"; order.status="partial";
+        order.price="100"; order.quantity="3"; order.executed="1"; order.quantityUnit="base"; order.currency="KRW";
+        order.evidence=evidence();
+        QVERIFY(current.appendBatch({}, {assetEvent("unrelated",AssetEventKind::ExternalIn,"30")}, {}, {order}));
+        current.lock();
+        QVERIFY(prior.open(true));
+        // The same order again, and one of another market with the same number.
+        auto futures=order;futures.accountScope="FAKE_OTHER_SCOPE";futures.market="usdm_futures";
+        QVERIFY(prior.appendBatch({}, {assetEvent("archived-event",AssetEventKind::ExternalIn,"300")}, {}, {order,futures}));
+        prior.lock();
+        const auto files=QDir(dir.path()).entryList(QDir::Files|QDir::Hidden);
+        const auto encrypted=read(archived), present=read(path);
+        AssetsLedger reader(&vault,path);
+        const QSet<QString> wanted{"archived-event","synthetic-order","unknown-event"};
+        bool ok=false;
+        int results=0;
+        QList<AssetRecordId> ids;
+        const auto matched=[&](bool success,QList<AssetRecordId> keys,QString) {
+            ++results;ok=success;ids=std::move(keys);
+        };
+        reader.readMatchingIdsAsync(wanted,matched);
+        QCOMPARE(results,0);
+        QTRY_COMPARE(results,1);
+        QVERIFY(ok);
+        QCOMPARE(ids,QList<AssetRecordId>({{"archived-event",{},{}},{"synthetic-order","fake","spot"},
+                                           {"synthetic-order","fake","usdm_futures"}}));
+        QVERIFY(!reader.isOpen());
+        QCOMPARE(read(archived),encrypted);
+        QCOMPARE(read(path),present);
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files|QDir::Hidden),files);
+        reader.readMatchingIdsAsync(wanted,matched);
+        vault.lock();
+        QVERIFY(vault.unlock(Password));
+        auto corrupted=encrypted;
+        corrupted[corrupted.size()-1]^=1;
+        QVERIFY(write(archived,corrupted));
+        reader.readMatchingIdsAsync(wanted,matched);
+        QTRY_COMPARE(results,2);
+        QVERIFY(!ok);
+        QVERIFY(ids.isEmpty());
+    }
     void asyncHistoryWindowCancelsPendingReadOnLockAndReplacement() {
         QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));
         AssetsLedger ledger(&vault,dir.filePath("assets.keefi"));QVERIFY(ledger.open(true));
@@ -450,6 +502,24 @@ class AssetsTests final:public QObject {
         const auto result=AssetValuation::value({capture.snapshot},{},"USDT",Start);
         QVERIFY(result.complete); QCOMPARE(result.netAssets,QString("0"));
         QVERIFY(!result.rows[1].included); QVERIFY(!result.rows[2].included);
+    }
+    void everyPartOfABalanceKeepsTheTimeOfItsReply() {
+        AccountRecord account; account.provider="binance"; account.environment="live"; account.market="usdm_futures";
+        MarketSnapshot raw; Balance balance; balance.asset="USDT"; balance.equity="10"; raw.balances.append(balance);
+        PositionRecord position; position.symbol="BTCUSDT"; position.positionSide="BOTH"; position.amount="2"; raw.positions={position};
+        const auto futures=captureExchangeAssets(account,"FAKE_SCOPE",raw,Start,0,true,true,"synthetic",{},Start+400).snapshot;
+        QCOMPARE(futures.timeMs,Start+400); QCOMPARE(futures.evidence.receivedAtMs,Start);
+        QCOMPARE(futures.components[0].evidence.receivedAtMs,Start); QCOMPARE(futures.components[1].evidence.receivedAtMs,Start+400);
+        // Positions read before the balance do not make it older.
+        QCOMPARE(captureExchangeAssets(account,"FAKE_SCOPE",raw,Start,0,true,true,"synthetic",{},Start-400).snapshot.timeMs,Start);
+        // The balance could not be read again, only the positions: still the same snapshot.
+        QCOMPARE(captureExchangeAssets(account,"FAKE_SCOPE",raw,Start,0,true,true,"synthetic",{},Start+60000).snapshot.id,futures.id);
+        QVERIFY(captureExchangeAssets(account,"FAKE_SCOPE",raw,Start+60000,0,true,true,"synthetic",{},Start+60400).snapshot.id!=futures.id);
+        account.provider="okx"; account.market="spot"; raw.positions.clear();
+        raw.balances[0].section="trading"; raw.balances.append(raw.balances[0]); raw.balances[1].section="funding";
+        const auto wallets=captureExchangeAssets(account,"FAKE_SCOPE",raw,Start,0,true,true,"synthetic",{},Start+400).snapshot;
+        QCOMPARE(wallets.components[0].evidence.receivedAtMs,Start); QCOMPARE(wallets.components[1].evidence.receivedAtMs,Start+400);
+        QVERIFY(AssetValuation::value({wallets},{},"USDT",wallets.timeMs).complete); // Usable from the moment it was complete.
     }
     void lineBreaksAreAllowedOnlyInCoverage(){
         QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));

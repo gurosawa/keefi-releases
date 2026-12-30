@@ -1,4 +1,5 @@
 #include "keefi/AssetsWindow.h"
+#include "keefi/ActionControls.h"
 #include "keefi/ProductIdentity.h"
 #include "keefi/AssetsLedger.h"
 #include "keefi/PortfolioController.h"
@@ -137,9 +138,15 @@ struct AssetsWindow::Private {
             for(const auto& r:active)showRecord(r.record);
         }
     }
+    // Text, progress and enablement move together, also when only the pricing state changed.
+    void syncPricingAction(){
+        const bool busy=portfolio?portfolio->pricingBusy():pricing->busy();
+        setActionProgress(prices,busy,QObject::tr("원화 평가가격 갱신"),QObject::tr("가격 조회 중…"));
+        prices->setEnabled(vault.isUnlocked()&&!busy&&ledger.isOpen());
+    }
     void render(){
-        renderEarn();renderCoin();
-        for(auto* t:{values,sources,history,orders})t->setRowCount(0);prices->setEnabled(vault.isUnlocked()&&!(portfolio?portfolio->pricingBusy():pricing->busy())&&ledger.isOpen());
+        renderEarn();renderCoin();syncPricingAction();
+        for(auto* t:{values,sources,history,orders})t->setRowCount(0);
         if(!vault.isUnlocked()||!ledger.isOpen()){summary->setText("금고를 열면 로컬에 암호화해 기록한 자산을 볼 수 있습니다.");performance->setText("기간 투자손익 · MWR · TWR: 자료 부족");return;}
         if(!q->isVisible())return;
         const auto all=latest();const auto valuation=AssetValuation::value(all,scopedQuotes(all),"KRW",QDateTime::currentMSecsSinceEpoch(),DisplayFreshnessMs,portfolio?portfolio->referenceQuotes():pricing->referenceQuotes());
@@ -168,12 +175,12 @@ struct AssetsWindow::Private {
 AssetsWindow::AssetsWindow(Vault& vault,QWidget* parent,TradingTransport* prices,AssetsLedger* shared):QDialog(parent),d_(std::make_unique<Private>(this,vault,prices?prices:new NetworkTradingTransport(this),shared)){
     setObjectName("assetsWindow");setWindowTitle(QStringLiteral("%1 · 자산과 성과").arg(productName()));resize(1180,800);auto* layout=new QVBoxLayout(this);
     d_->environment=new SegmentedComboBox(this);d_->environment->setObjectName("assetEnvironment");d_->environment->addItem("실전·메인넷","live");layout->addWidget(d_->environment);
-    d_->summary=label({},this,"assetsSummary");layout->addWidget(d_->summary);d_->prices=new QPushButton("원화 평가가격 갱신",this);d_->prices->setObjectName("refreshAssetPrices");
+    d_->summary=label({},this,"assetsSummary");layout->addWidget(d_->summary);d_->prices=new QPushButton("원화 평가가격 갱신",this);d_->prices->setObjectName("refreshAssetPrices");setActionRole(d_->prices, ActionRole::Primary);
     auto* priceActions=new QHBoxLayout;priceActions->addWidget(d_->prices);auto* details=new QPushButton("원화 평가 상세",this);details->setObjectName("assetPriceDetails");priceActions->addWidget(details);layout->addLayout(priceActions);
     connect(details,&QPushButton::clicked,this,[this]{
         if(!d_->vault.isUnlocked())return;
         const auto status=d_->portfolio?d_->portfolio->pricingStatus():d_->pricing->status();if(status.isEmpty())return;
-        auto* box=new QMessageBox(QMessageBox::Information,"원화 평가 상태",status,QMessageBox::Ok,this);box->setObjectName("publicPriceDetails");
+        auto* box=new QMessageBox(QMessageBox::Information,"원화 평가 상태",status,QMessageBox::Ok,this);box->setObjectName("publicPriceDetails");box->button(QMessageBox::Ok)->setText(tr("닫기"));
         box->setTextFormat(Qt::PlainText);box->setInformativeText(d_->portfolio?d_->portfolio->pricingDetails():d_->pricing->details());box->setAttribute(Qt::WA_DeleteOnClose);
         connect(&d_->vault,&Vault::aboutToLock,box,[box]{box->setText({});box->setInformativeText({});box->reject();});box->show();
     });
@@ -231,7 +238,7 @@ AssetsWindow::AssetsWindow(Vault& vault,QWidget* parent,TradingTransport* prices
         const auto render=[records,data,page,previous,next,pageState]{records->setRowCount(0);const int start=*page*200,end=qMin(start+200,int(data->size()));for(int i=start;i<end;++i)row(records,data->at(i));previous->setEnabled(*page>0);next->setEnabled(end<data->size());pageState->setText(QString("%1–%2 / %3개 항목").arg(data->isEmpty()?0:start+1).arg(end).arg(data->size()));};
         connect(previous,&QPushButton::clicked,dialog,[page,render]{--*page;render();});connect(next,&QPushButton::clicked,dialog,[page,render]{++*page;render();});render();
         connect(&d_->vault,&Vault::aboutToLock,dialog,[data]{data->clear();});
-        auto* close=new QDialogButtonBox(QDialogButtonBox::Close,dialog);body->addWidget(close);connect(close,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
+        auto* close=new QDialogButtonBox(QDialogButtonBox::Close,dialog);configureCloseButton(close);body->addWidget(close);connect(close,&QDialogButtonBox::rejected,dialog,&QDialog::reject);
         connect(&d_->vault,&Vault::aboutToLock,dialog,[dialog,records]{records->setRowCount(0);dialog->reject();});dialog->show();
     });
     connect(d_->environment,&QComboBox::currentIndexChanged,this,[this]{d_->stop();d_->render();});
@@ -254,7 +261,7 @@ void AssetsWindow::setCurrentPortfolio(PortfolioController* portfolio){
     connect(portfolio->flowCollector(),&FundFlowCollector::changed,this,[this]{d_->renderCoin();});
     connect(portfolio,&PortfolioController::coinPerformanceChanged,this,[this]{d_->renderCoin();});
     connect(portfolio,&PortfolioController::changed,this,[this]{
-        d_->prices->setEnabled(d_->vault.isUnlocked()&&!d_->portfolio->pricingBusy()&&d_->ledger.isOpen());
+        d_->syncPricingAction();
         if(!d_->portfolio->pricingStatus().isEmpty())d_->feedback->setText(d_->portfolio->pricingStatus());
     });
     connect(portfolio,&PortfolioController::assetsChanged,this,[this]{if(!d_->tabs||d_->tabs->currentIndex()<2)d_->render();});

@@ -225,7 +225,7 @@ AssetDetailPanel::AssetDetailPanel(QWidget* parent) : QWidget(parent) {
     placesLayout_ = new QVBoxLayout(places_);
     placesLayout_->setContentsMargins(0, 4, 0, 4);
     placesLayout_->setSpacing(6);
-    connections_ = new QPushButton(tr("계좌·연결에서 상태 보기"), content);
+    connections_ = new QPushButton(tr("내 계좌에서 상태 보기"), content);
     connections_->setObjectName("assetDetailConnections");
     evidence_ = new QPushButton(content);
     evidence_->setObjectName("assetDetailEvidence");
@@ -406,7 +406,7 @@ void AssetDetailPanel::showGroup(const PortfolioGroupView& group, const QString&
         valuationExclusion_->setText(valuationExcluded_ ? tr("평가 대상에 포함") : tr("평가 대상 제외"));
         valuationExclusion_->show();
     }
-    connections_->setText(tr("계좌·연결"));
+    connections_->setText(tr("내 계좌"));
     connections_->setVisible(group.unvalued || group.references || group.presence == AssetPresence::NeedsCheck);
     assetShareIdentity_=group.identity;if(assetShare_)assetShare_->setVisible(!assetShareIdentity_.isEmpty());
 }

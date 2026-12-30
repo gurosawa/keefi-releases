@@ -1,5 +1,6 @@
 #include "keefi/AccountDialog.h"
 #include "keefi/AssetsLedger.h"
+#include "keefi/AssetShareDialog.h"
 #include "keefi/ChartShareDialog.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/KeefiTheme.h"
@@ -15,6 +16,10 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDir>
+#include <QDialogButtonBox>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPaintEngine>
@@ -187,6 +192,69 @@ private slots:
         events.closing=true;dialog.reject();events.closing=false;
         QCOMPARE(finished,3);QCOMPARE(events.resizes,0);
     }
+    void revealButtonAndFieldMayBeDestroyedInEitherOrderWhileHeld() {
+        QWidget host;
+        auto* field = new QLineEdit(&host);
+        auto* reveal = new PressRevealButton(field, &host);
+        reveal->setInlineEye();
+        host.show();
+        QTest::keyPress(reveal, Qt::Key_Space);
+        QCOMPARE(field->echoMode(), QLineEdit::Normal);
+        delete field;
+        QVERIFY(!reveal->isEnabled() && !reveal->revealing() && !reveal->isDown());
+        reveal->conceal();
+        delete reveal;
+
+        QLineEdit remaining(&host);
+        remaining.setText("FAKE_SCREEN_ONLY");
+        auto* sibling = new PressRevealButton(&remaining, &host);
+        QTest::keyPress(sibling, Qt::Key_Return);
+        QCOMPARE(remaining.echoMode(), QLineEdit::Normal);
+        delete sibling;
+        QCOMPARE(remaining.echoMode(), QLineEdit::Password);
+        QVERIFY(remaining.displayText() != remaining.text());
+    }
+
+    void vaultHintsWaitForBlurOrAnAttemptAndClearOnCorrection() {
+        VaultDialog dialog(VaultDialog::Mode::Create);
+        dialog.show();
+        auto* password = dialog.findChild<QLineEdit*>("newPassword");
+        auto* confirmation = dialog.findChild<QLineEdit*>("confirmPassword");
+        auto* error = dialog.findChild<QLabel*>("vaultError");
+        auto* submit = dialog.findChild<QPushButton*>("submitVault");
+        QVERIFY(password && confirmation && error && submit);
+        QTRY_VERIFY(dialog.isActiveWindow());
+        password->setFocus();
+        QTest::keyClicks(password, "a");
+        QVERIFY(error->text().isEmpty() && !submit->isEnabled());
+        confirmation->setFocus(Qt::TabFocusReason);
+        QTRY_VERIFY(!error->text().isEmpty());
+        QVERIFY(password->property("error").toBool());
+        QVERIFY(!password->accessibleName().isEmpty() && !confirmation->accessibleName().isEmpty());
+        password->setText(SyntheticPassword);
+        QVERIFY(error->text().isEmpty() && !password->property("error").toBool());
+        QTest::keyClicks(confirmation, "a");
+        QVERIFY(!submit->isEnabled() && error->text().isEmpty());
+        QTest::keyClick(confirmation, Qt::Key_Return);
+        QVERIFY(!error->text().isEmpty() && !submit->isEnabled());
+        QCOMPARE(dialog.focusWidget(), confirmation);
+        QVERIFY(confirmation->property("error").toBool());
+        confirmation->setText(SyntheticPassword);
+        QVERIFY(error->text().isEmpty() && submit->isEnabled());
+        QVERIFY(!confirmation->property("error").toBool());
+        dialog.reject();
+        QVERIFY(password->text().isEmpty() && confirmation->text().isEmpty());
+        QVERIFY(!password->isUndoAvailable() && !confirmation->isUndoAvailable());
+        dialog.show();
+        QTest::keyClick(password, Qt::Key_Return);
+        QVERIFY(!error->text().isEmpty() && !submit->isEnabled());
+        dialog.reject();
+        dialog.show();
+        QVERIFY(error->text().isEmpty() && !password->property("error").toBool());
+        QTest::keyClicks(password, "a");
+        QVERIFY(error->text().isEmpty() && !submit->isEnabled());
+    }
+
     void accountWizardUsesCompactTargetsAndMarksTheCurrentStep() {
         AccountDialog account(true);
         account.show();
@@ -201,18 +269,18 @@ private slots:
                 if (label->property("accountCurrentStep").toBool()) return label->text();
             return QString{};
         };
-        QCOMPARE(currentStep(), QStringLiteral("서비스 선택"));
+        QCOMPARE(currentStep(), QStringLiteral("1  서비스 선택"));
         auto* provider = account.findChild<QComboBox*>("providerSelector");
         QVERIFY(provider);
         provider->setCurrentIndex(provider->findData("binance"));
-        QCOMPARE(currentStep(), QStringLiteral("연결 정보"));
+        QCOMPARE(currentStep(), QStringLiteral("2  연결 정보"));
         auto* secret = account.findChild<QLineEdit*>("credential_secret");
         auto* reveal = account.findChild<PressRevealButton*>("reveal_secret");
         QVERIFY(secret && reveal);
         QTRY_COMPARE(secret->height(), 32);
         QTRY_COMPARE(reveal->height(), 28);
         account.showConnectionResult("SYNTHETIC_NO_CONNECTION", nullptr);
-        QCOMPARE(currentStep(), QStringLiteral("연결 확인"));
+        QCOMPARE(currentStep(), QStringLiteral("3  연결 확인"));
     }
     void trimNoticeKeepsDialogHeightAndSubmitButtonPosition() {
         AccountDialog account(true);
@@ -276,7 +344,9 @@ private slots:
         account.showConnectionResult("SYNTHETIC_D5_NO_CONNECTION", nullptr);
         auto* result = account.findChild<QLabel*>("accountConnectionResult"); QVERIFY(result);
         QTextDocument resultDocument; resultDocument.setHtml(result->text());
-        QCOMPARE(resultDocument.toPlainText(), QString("조회 대기\n잔고 조회를 기다리고 있습니다.\n\n저장 완료"));
+        QCOMPARE(resultDocument.toPlainText(), QString("조회 대기\n잔고 조회를 기다리고 있습니다."));
+        QCOMPARE(account.findChild<QLabel*>("accountResultSavedBadge")->text(), QString("금고에 저장됨"));
+        QCOMPARE(account.findChild<QLabel*>("accountResultReadBadge")->text(), QString("잔고 조회 대기"));
         QCOMPARE(result->textInteractionFlags(), Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         result->setSelection(0, QString("조회 대기").size());
         QCOMPARE(result->selectedText(), QString("조회 대기"));
@@ -339,6 +409,59 @@ private slots:
         QVERIFY(paintsWithRole(paintedCell(*table, 6), "123.45", FontRole::Number11));
         vault.lock(); QCOMPARE(table->rowCount(), 0);
     }
+    void transferAndShareActionsStayReachableInShortWindows() {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        Vault vault(folder.filePath("synthetic-transfer"));
+        QVERIFY(vault.create(SyntheticPassword));
+        RecordTransferDialog transfer(vault, nullptr, nullptr);
+        ChartShareDialog chart(publicSyntheticChart());
+        AssetShareDialog assets(AssetShareSnapshot{});
+        VaultDialog create(VaultDialog::Mode::Create), change(VaultDialog::Mode::ChangePassword);
+        for (auto* dialog : QList<QDialog*>{&transfer, &chart, &assets, &create, &change}) {
+            dialog->show();
+            QCoreApplication::processEvents();
+            const auto available = dialog->screen()->availableSize();
+            QVERIFY2(dialog->height() <= available.height(), qPrintable(dialog->objectName()));
+            QVERIFY2(dialog->width() <= available.width(), qPrintable(dialog->objectName()));
+            dialog->resize(720, 525);
+            QCoreApplication::processEvents();
+            QVERIFY2(dialog->height() <= 525, qPrintable(dialog->objectName()));
+            QVERIFY2(dialog->width() <= 720, qPrintable(dialog->objectName()));
+            auto reachable = [dialog](QPushButton* control) {
+                return control && control->isVisible() && control->visibleRegion().contains(control->rect().center()) &&
+                       dialog->rect().contains(QRect(control->mapTo(dialog, QPoint()), control->size()));
+            };
+            if (dialog == &create || dialog == &change) {
+                QVERIFY(reachable(dialog->findChild<QPushButton*>("submitVault")));
+                QVERIFY(reachable(dialog->findChild<QPushButton*>("cancelVault")));
+            } else if (dialog == &transfer) {
+                auto* scroll = transfer.findChild<QScrollArea*>("recordTransferScroll");
+                QVERIFY(scroll && scroll->verticalScrollBar()->maximum() > 0);
+                auto* box = transfer.findChild<QDialogButtonBox*>();
+                QVERIFY(box);
+                auto* cancel = transfer.findChild<QPushButton*>("cancelRecordTransfer");
+                auto* close = box->button(QDialogButtonBox::Close);
+                QVERIFY(reachable(close) && reachable(cancel));
+                const auto at = close->mapTo(dialog, QPoint());
+                auto* confirm = transfer.findChild<QLineEdit*>("exportRecordConfirm");
+                QVERIFY(confirm);
+                scroll->ensureWidgetVisible(confirm);
+                QTRY_VERIFY(confirm->visibleRegion().contains(confirm->rect().center()));
+                scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+                QCoreApplication::processEvents();
+                QVERIFY(reachable(close) && reachable(cancel));
+                QCOMPARE(close->mapTo(dialog, QPoint()), at);
+            } else {
+                const auto prefix = dialog == &chart ? QStringLiteral("chartShare") : QStringLiteral("assetShare");
+                QVERIFY(reachable(dialog->findChild<QPushButton*>(prefix + "Save")));
+                QVERIFY(reachable(dialog->findChild<QPushButton*>(prefix + "Close")));
+            }
+            dialog->close();
+        }
+        vault.lock();
+    }
+
     void syntheticTwoThemeDialogRenders() {
         if (qEnvironmentVariable("KEEFI_D5_RENDER_DIR").isEmpty()) return;
         QTemporaryDir temporary; QVERIFY(temporary.isValid());

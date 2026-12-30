@@ -39,9 +39,11 @@ class PressRevealButton final : public QToolButton {
   private:
     void reveal();
     void place();
+    QLineEdit* editor() const;
     bool inline_ = false;
-    QPointer<QLineEdit> field_;
-    QPointer<QWidget> window_;
+    // QWidget still sends events after the QLineEdit destructor has run.
+    // Guard the QObject lifetime and ask for the concrete editor only on use.
+    QPointer<QObject> field_;
     bool revealing_ = false;
     int heldKey_ = 0;
 };

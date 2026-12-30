@@ -1,4 +1,5 @@
 #include "keefi/ChartWorkspace.h"
+#include <QMessageBox>
 #include "keefi/ChartWorkspacePresentation_p.h"
 #include "keefi/PlainToolTip.h"
 #include "keefi/HoldingChartPanel.h"
@@ -265,6 +266,10 @@ void ChartWorkspace::setPrivateEnabled(bool enabled) {
     refreshSelectedStudies();
 }
 void ChartWorkspace::clearPrivate() {
+    if (auto* dialog = findChild<QMessageBox*>("confirmWatchlistDeletion")) {
+        dialog->setText({});
+        dialog->reject();
+    }
     if(browserContextMenu_)browserContextMenu_->close();
     if(auto* tree=qobject_cast<InstrumentListTree*>(watchlistRows_))tree->cancelInteractions();
     const bool wasPrivate=privateEnabled_;
@@ -346,8 +351,13 @@ void ChartWorkspace::refreshHoldingsPreview() {
         setData(item,0,Qt::SizeHintRole,QSize(0,64));
         setData(item,0,Qt::ForegroundRole,verified?QVariant{}:QVariant::fromValue(QBrush(themeColors().text3)));
         static const QRegularExpression signedPercent("\\A[+-][0-9]+(?:\\.[0-9]+)?%\\z");
-        bool valid=false;const auto change=state.change.chopped(1).toDouble(&valid);
-        setData(item,1,ChangeDirectionRole,valid&&signedPercent.match(state.change).hasMatch()?(change>0?1:change<0?-1:0):0);
+        int direction = 0;
+        if (signedPercent.match(state.change).hasMatch()) {
+            bool valid = false;
+            const auto change = state.change.chopped(1).toDouble(&valid);
+            if (valid && std::isfinite(change)) direction = change > 0 ? 1 : change < 0 ? -1 : 0;
+        }
+        setData(item, 1, ChangeDirectionRole, direction);
         if (identity.key()==selected && holdingsRows_->currentItem()!=item) holdingsRows_->setCurrentItem(item);
     }
     holdingsEmpty_->setText(privateEnabled_ ? tr("표시할 보유 종목이 없어요.") : tr("금고를 열면 보유 종목을 보여요."));

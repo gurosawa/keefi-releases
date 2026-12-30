@@ -1,4 +1,5 @@
 #include "keefi/OfficialNoticesView.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/InfoButton.h"
 #include "keefi/KeefiFonts.h"
@@ -117,7 +118,7 @@ void OfficialNoticesView::refresh(){
             const QUrl url(notice.url,QUrl::StrictMode);connect(open,&QToolButton::clicked,this,[source,url]{if(OfficialNotices::allowedArticle(source,url))QDesktopServices::openUrl(url);});row->addWidget(open);rows_->addWidget(container);
         }
     }
-    status_->setText(KeefiFonts::mixedTextHtml(usabilityPublicText(statuses.join('\n')),FontRole::Caption12));status_->setToolTip(sources.join(" · "));
+    status_->setText(KeefiFonts::mixedTextHtml(usabilityPublicText(statuses.join('\n')),FontRole::Caption12));status_->setToolTip(plainToolTip(sources.join(" · ")));
 }
 void OfficialNoticesView::showEvent(QShowEvent* e){QWidget::showEvent(e);if(notices_)notices_->setActive(true);refresh();}
 void OfficialNoticesView::hideEvent(QHideEvent* e){QWidget::hideEvent(e);if(notices_)notices_->setActive(backgroundActive_);}

@@ -1121,7 +1121,7 @@ void CandleChart::paintLegend(QPainter& p,const QRectF& area,const std::optional
         auto fill=themeColors().bg;fill.setAlphaF(.82);const QRectF box(area.left()+CandleOhlcInset,area.top()+CandleOhlcInset,qMin(widthTotal,area.width()-2*CandleOhlcInset),CandleOhlcHeight);p.fillRect(box,fill);
         qreal left=box.left()+4;
         for(const auto& part:parts){if(left>box.right())break;
-            if(!part.first.isEmpty()){p.setFont(label);p.setPen(themeColors().text3);const auto w=labelMetrics.horizontalAdvance(part.first);p.drawText(QRectF(left,box.top(),w+2,box.height()),Qt::AlignLeft|Qt::AlignVCenter,part.first);left+=w+3;}
+            if(!part.first.isEmpty()){p.setFont(label);p.setPen(themeColors().text2);const auto w=labelMetrics.horizontalAdvance(part.first);p.drawText(QRectF(left,box.top(),w+2,box.height()),Qt::AlignLeft|Qt::AlignVCenter,part.first);left+=w+3;}
             p.setFont(number);p.setPen(part.first.isEmpty()?change:themeColors().text);const auto w=numberMetrics.horizontalAdvance(part.second);p.drawText(QRectF(left,box.top(),w+2,box.height()),Qt::AlignLeft|Qt::AlignVCenter,part.second);left+=w+10;}
     }
 

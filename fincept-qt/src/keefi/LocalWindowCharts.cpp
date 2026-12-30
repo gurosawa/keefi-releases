@@ -587,7 +587,7 @@ void LocalWindow::setChartRowQuoteStream(PublicQuoteStream* stream){
     refreshChartWatchlists();
 }
 void LocalWindow::setKiwoomMarketStream(KiwoomMarketStream* stream){
-    auto* context=qobject_cast<QScrollArea*>(connectionsPage_)?qobject_cast<QScrollArea*>(connectionsPage_)->widget():nullptr;
+    auto* context=connectionsPage_ ? connectionsPage_->findChild<QWidget*>("connectionBrokerViews") : nullptr;
     if(!stream||!portfolio_||!context||findChild<KiwoomMarketView*>())return;
     chartKiwoomStream_=stream;revokeKiwoomMarketAuthorization();if(chartStockSource_)chartStockSource_->setKiwoomDailyStream(stream);
     auto* view=new KiwoomMarketView(portfolio_,stream,context);view->setProperty("card",true);view->setAttribute(Qt::WA_StyledBackground,true);
@@ -649,7 +649,7 @@ void LocalWindow::syncKiwoomMarketSource(){
     chartKiwoomStream_->setTargets(targets);
 }
 void LocalWindow::setTossMarketStream(TossMarketStream* stream) {
-    auto* context = qobject_cast<QScrollArea*>(connectionsPage_)?qobject_cast<QScrollArea*>(connectionsPage_)->widget():nullptr;
+    auto* context = connectionsPage_ ? connectionsPage_->findChild<QWidget*>("connectionBrokerViews") : nullptr;
     if (!stream || !portfolio_ || !context || findChild<TossMarketView*>()) return;
     chartTossStream_=stream;
     for(auto* source:{chartStockSource_.data(),alertStockSource_.data(),studyStockSource_.data()})if(source)source->setRealtimeStream(stream);
@@ -1290,7 +1290,8 @@ void LocalWindow::openChartBrokerConnection(const QString& key, qint64 interval)
         return;
     if (!vault_.isUnlocked()) {
         openVaultDialog(int(vault_.exists() ? VaultDialog::Mode::Unlock : VaultDialog::Mode::Create),
-                        [this, key, interval] { openAccountDialog(false, key, interval); });
+                        [this, key, interval] { openAccountDialog(false, key, interval); }, nullptr,
+                        tr("증권 연결 정보를 보호하려면 금고를 열어야 해요. 연결하면 보던 종목과 시간 간격으로 돌아갑니다."));
         return;
     }
     openAccountDialog(false, key, interval);

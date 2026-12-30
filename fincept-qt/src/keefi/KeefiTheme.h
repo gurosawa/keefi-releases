@@ -35,6 +35,8 @@ class KeefiTheme final : public QObject {
     ThemeMode mode() const { return mode_; }
     bool isDark() const;
     void setMode(ThemeMode);
+    bool highContrast() const { return highContrast_; }
+    void setHighContrast(bool);
     // Borrow the active app-profile settings. Never reads or writes the vault.
     void setSettings(QSettings*);
   signals:
@@ -43,6 +45,7 @@ class KeefiTheme final : public QObject {
     explicit KeefiTheme(QObject* parent);
     void apply();
     ThemeMode mode_ = ThemeMode::System;
+    bool highContrast_ = false;
     QPointer<QSettings> settings_;
 };
 

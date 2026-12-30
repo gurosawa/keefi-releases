@@ -36,7 +36,7 @@ QString publicInformation(){
         "한 연결·한 국가의 공개 시세 소켓을 공유하며 실시간 등록 예산은 200종목입니다. 나머지 종목과 비활성 국가는 실제 받은 REST 현재가가 있을 때만 표시합니다.\n"
         "원천 UTC 시각 미제공: 원문 날짜·시각·현지 시각은 시간대를 추정하지 않고 정보창에 나누어 표시합니다. 수신 시각은 별도로 표시합니다.\n"
         "실시간 수신은 완료 봉·수익률·알림 판정용 시각의 확인을 뜻하지 않습니다. 이 시세로 OHLCV를 만들거나 완료 봉 또는 실시간 알림 입력으로 사용하지 않습니다.\n"
-        "새 인증과 계좌 조회를 시작하지 않습니다. 계좌·연결에서 이미 준비한 키움 연결을 선택합니다.");
+        "새 인증과 계좌 조회를 시작하지 않습니다. 내 계좌에서 이미 준비한 키움 연결을 선택합니다.");
 }
 QString evidenceText(const AssetEvidence& evidence){
     // Scope can bind an authenticated connection. It is deliberately excluded.
@@ -122,7 +122,7 @@ struct KiwoomMarketView::Private {
         connections->setVisible(!eligible.isEmpty());
         if(!selectedId.isEmpty()){
             information->setPrivateAccess(true);
-            information->setPrivateInformation(q->tr("선택한 키움 연결: %1\n인증·계좌 조회는 계좌·연결에서 관리합니다.").arg(connections->currentText()));
+            information->setPrivateInformation(q->tr("선택한 키움 연결: %1\n인증·계좌 조회는 내 계좌에서 관리합니다.").arg(connections->currentText()));
         }else information->clearPrivate();
         refresh();
         // Root owns the one source binding. Rows were removed before its signal.
@@ -164,8 +164,8 @@ struct KiwoomMarketView::Private {
     }
     void refresh(){
         bindPolicy();country->setEnabled(allowed&&!selectedId.isEmpty());
-        if(!allowed){clearRows();status->setText(q->tr("금고를 열고 계좌·연결에서 키움 연결을 준비하면 표시합니다."));return;}
-        if(selectedId.isEmpty()||!selectedBroker){clearRows();status->setText(q->tr("계좌·연결에서 키움 연결을 준비해 주세요."));return;}
+        if(!allowed){clearRows();status->setText(q->tr("금고를 열고 내 계좌에서 키움 연결을 준비하면 표시합니다."));return;}
+        if(selectedId.isEmpty()||!selectedBroker){clearRows();status->setText(q->tr("내 계좌에서 키움 연결을 준비해 주세요."));return;}
         if(!source){clearRows();status->setText(q->tr("표시용 시세 연결 없음 · 새 인증이나 계좌 조회는 시작하지 않습니다."));return;}
         if(source->broker()!=selectedBroker){clearRows();status->setText(q->tr("선택한 연결의 표시용 시세 준비 중"));return;}
         const auto quotes=source->quotes();renderQuotes(quotes);
@@ -192,7 +192,7 @@ KiwoomMarketView::KiwoomMarketView(PortfolioController* portfolio,KiwoomMarketSt
     connect(d_->connections,&QComboBox::currentIndexChanged,this,[this]{
         if(!d_->allowed)return;const auto next=d_->connections->currentData().toString();if(next==d_->selectedId)return;
         d_->clearRows();d_->information->clearPrivate();d_->selectedId=next;d_->selectedBroker=d_->portfolio&&!next.isEmpty()?d_->portfolio->broker(next):nullptr;
-        d_->information->setPrivateAccess(true);d_->information->setPrivateInformation(tr("선택한 키움 연결: %1\n인증·계좌 조회는 계좌·연결에서 관리합니다.").arg(d_->connections->currentText()));
+        d_->information->setPrivateAccess(true);d_->information->setPrivateInformation(tr("선택한 키움 연결: %1\n인증·계좌 조회는 내 계좌에서 관리합니다.").arg(d_->connections->currentText()));
         d_->refresh();emit selectedConnectionChanged();
     });
     connect(d_->country,&QComboBox::activated,this,[this]{if(d_->allowed)emit activeCountryRequested(d_->country->currentData().toString());});

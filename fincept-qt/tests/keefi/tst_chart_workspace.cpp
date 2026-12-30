@@ -53,6 +53,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QInputDialog>
+#include <QMessageBox>
 #include <QFileDialog>
 #include <QFile>
 #include <QSignalSpy>
@@ -175,6 +176,8 @@ class ChartWorkspaceTest final : public QObject {
     void hiddenPassiveFuturesObservationsUseOnlyExistingPrivateReads();
     void hiddenPublicRowsWaitForShowCatchup();
     void listMenusEditMixedPublicIdentitiesAndRoundTripCsv();
+    void listRemovalConfirmsTheSameRevisionAndDefaultsToCancel();
+    void listRemovalShowsANameWithPercentSignsAsWritten();
     void realtimeVisibilityFollowsTheActualViewport();
     void emptyPublicListDoesNotResetOnUnrelatedQuotes();
     void destroyedListModelKeepsEmptyTreeStable();
@@ -858,6 +861,65 @@ void ChartWorkspaceTest::rowReuseTracksSectionStructureAndModelRebinding(){
     QCOMPARE(tree->topLevelItem(2)->text(1),QStringLiteral("—"));QVERIFY(!tree->topLevelItem(2)->toolTip(0).contains("SYNTHETIC_OLD_MODEL"));
     oldRow.price="222";lists.setRowState(a,oldRow);QCOMPARE(tree->topLevelItem(2)->text(1),QStringLiteral("—"));
     WatchlistRowState fresh;fresh.price="444";replacement.setRowState(a,fresh);QCOMPARE(tree->topLevelItem(2)->text(1),QString("444"));QVERIFY(reboundIndex.isValid());QCOMPARE(resets.count(),0);
+}
+
+void ChartWorkspaceTest::listRemovalConfirmsTheSameRevisionAndDefaultsToCancel() {
+    WatchlistWorkspaceList lists;
+    const auto id = lists.createList("합성 목록");
+    MarketCandles candles(nullptr);
+    ChartWorkspace workspace(&candles, nullptr);
+    workspace.setWatchlistModel(&lists);
+    workspace.indicatorPreferences()->markIntroSeen();
+    workspace.resize(1280, 760);
+    workspace.show();
+    selectSavedScopeAndExpandDetails(workspace);
+    QVERIFY(test::openInstrumentPanel(workspace));
+    QCOMPARE(workspace.currentListId(), id);
+    auto* action = workspace.findChild<QAction*>("chartListRemoveList");
+    QVERIFY(action && action->isEnabled());
+    for (int step = 0; step < 3; ++step) {
+        action->trigger();
+        auto* box = workspace.findChild<QMessageBox*>("confirmWatchlistDeletion");
+        QVERIFY(box && box->isVisible());
+        QCOMPARE(box->textFormat(), Qt::PlainText);
+        QVERIFY(box->defaultButton() && box->defaultButton() == box->escapeButton());
+        QVERIFY(box->text().contains("합성 목록"));
+        if (step == 0) QTest::keyClick(box, Qt::Key_Return);
+        else {
+            if (step == 1) QVERIFY(lists.addIdentity(id, {"coin", "upbit", "KRW-BTC"}));
+            for (auto* button : box->buttons()) {
+                if (box->buttonRole(button) == QMessageBox::DestructiveRole) {
+                    button->click();
+                    break;
+                }
+            }
+        }
+        QVERIFY(!box->isVisible());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(lists.userList(id).id.isEmpty(), step == 2);
+    }
+}
+
+void ChartWorkspaceTest::listRemovalShowsANameWithPercentSignsAsWritten() {
+    WatchlistWorkspaceList lists;
+    const auto id = lists.createList("급등 %2 배 %1");
+    QVERIFY(lists.addIdentity(id, {"coin", "upbit", "KRW-BTC"}));
+    MarketCandles candles(nullptr);
+    ChartWorkspace workspace(&candles, nullptr);
+    workspace.setWatchlistModel(&lists);
+    workspace.indicatorPreferences()->markIntroSeen();
+    workspace.resize(1280, 760);
+    workspace.show();
+    selectSavedScopeAndExpandDetails(workspace);
+    QVERIFY(test::openInstrumentPanel(workspace));
+    QCOMPARE(workspace.currentListId(), id);
+    auto* action = workspace.findChild<QAction*>("chartListRemoveList");
+    QVERIFY(action && action->isEnabled());
+    action->trigger();
+    auto* box = workspace.findChild<QMessageBox*>("confirmWatchlistDeletion");
+    QVERIFY(box && box->isVisible());
+    QVERIFY2(box->text().contains(QStringLiteral("‘급등 %2 배 %1’ 목록과 이 목록에 저장한 종목 1개")), qPrintable(box->text()));
+    box->reject();
 }
 
 void ChartWorkspaceTest::listMenusEditMixedPublicIdentitiesAndRoundTripCsv() {
@@ -2034,25 +2096,49 @@ void ChartWorkspaceTest::splitSyncConnectsRealActiveAndPassiveInputsWithoutLoops
     view.watchlistModel()->addIdentity(list,{"coin","upbit","KRW-BTC"});view.watchlistModel()->addIdentity(list,{"coin","upbit","KRW-ETH"});view.watchlistModel()->useList(list);
     view.resize(1440,1000);view.show();QVERIFY(view.setIdentity("coin:upbit:KRW-BTC"));
     auto* layout=view.findChild<QComboBox*>("chartLayoutSelector");auto* menu=view.findChild<QToolButton*>("chartSyncMenuButton");QVERIFY(layout&&menu);QVERIFY(!menu->isEnabled());
+    QCOMPARE(menu->text(), QStringLiteral("차트 동기화"));
+    QCOMPARE(menu->accessibleName(), QStringLiteral("차트 동기화"));
+    QCOMPARE(menu->toolTip(), QStringLiteral("2분할에서 쓸 수 있어요"));
+    auto* syncMenu = view.findChild<QMenu*>("chartSyncMenu");
+    auto* foldedSync = view.findChild<QAction*>("chartFoldedSync");
+    QVERIFY(syncMenu && foldedSync);
+    QCOMPARE(syncMenu->title(), QStringLiteral("차트 동기화"));
+    QCOMPARE(foldedSync->text(), QStringLiteral("차트 동기화"));
     auto* grid=view.findChild<ChartGridView*>();auto* active=view.findChild<MarketCandlesView*>();QVERIFY(grid&&active);
-    for(const char* name:{"Symbol","Interval","Crosshair","Time","DateRange"}){auto* action=view.findChild<QAction*>("chartSync_"+QString(name));QVERIFY(action);QVERIFY(!action->isChecked());}
-    layout->setCurrentIndex(layout->findData(2));QVERIFY(menu->isEnabled());feed.pump();
+    const QList<QPair<QString, QString>> expectedSync{
+        {"Symbol", QStringLiteral("종목")},
+        {"Interval", QStringLiteral("시간봉")},
+        {"Crosshair", QStringLiteral("십자선")},
+        {"Time", QStringLiteral("시각")},
+        {"DateRange", QStringLiteral("날짜 범위")},
+    };
+    QCOMPARE(syncMenu->actions().size(), expectedSync.size());
+    for (int i = 0; i < expectedSync.size(); ++i) {
+        auto* action = syncMenu->actions().at(i);
+        QCOMPARE(action->objectName(), "chartSync_" + expectedSync[i].first);
+        QCOMPARE(action->text(), expectedSync[i].second);
+        QVERIFY(!action->isChecked());
+    }
+    layout->setCurrentIndex(layout->findData(2));QVERIFY(menu->isEnabled());QVERIFY(menu->toolTip().isEmpty());feed.pump();
     QTRY_VERIFY(active->syncViewport().valid());QTRY_VERIFY(grid->panelViewport(1).valid());
     auto* primary=active->findChild<QWidget*>("marketCandlesChart");auto* passive=view.findChild<QWidget*>("chartGridCanvas_1");QVERIFY(primary&&passive);
     auto* dateRange = view.findChild<QAction*>("chartSync_DateRange");
     auto* time = view.findChild<QAction*>("chartSync_Time");
     QVERIFY(dateRange && time);
+    QVERIFY(dateRange->toolTip().contains(QStringLiteral("시각보다 우선해요")));
+    QVERIFY(!dateRange->toolTip().contains(QStringLiteral("Time")));
     dateRange->setChecked(true);
-    QCOMPARE(time->text(), QStringLiteral("Time"));
+    QCOMPARE(time->text(), QStringLiteral("시각"));
     time->setChecked(true);
-    QCOMPARE(time->text(), QStringLiteral("Time · Date Range 우선"));
+    QCOMPARE(time->text(), QStringLiteral("시각 · 날짜 범위 우선"));
     dateRange->setChecked(false);
-    QCOMPARE(time->text(), QStringLiteral("Time"));
+    QCOMPARE(time->text(), QStringLiteral("시각"));
     dateRange->setChecked(true);
-    QCOMPARE(time->text(), QStringLiteral("Time · Date Range 우선"));
+    QCOMPARE(time->text(), QStringLiteral("시각 · 날짜 범위 우선"));
     time->setChecked(false);
-    QCOMPARE(time->text(), QStringLiteral("Time"));
+    QCOMPARE(time->text(), QStringLiteral("시각"));
     time->setChecked(true);
+    QCOMPARE(time->text(), QStringLiteral("시각 · 날짜 범위 우선"));
     QCOMPARE(view.findChild<QPushButton*>("chartGridSelect_0")->height(), 28);
     QSignalSpy outbound(active,&MarketCandlesView::userViewportNavigated);
     primary->setFocus();QTest::keyClick(primary,Qt::Key_Left);
@@ -2069,7 +2155,7 @@ void ChartWorkspaceTest::splitSyncConnectsRealActiveAndPassiveInputsWithoutLoops
     QTest::mouseMove(passive,middle(passive));QTRY_VERIFY(primary->property("syncCrosshairMs").toLongLong()>0);QCOMPARE(primary->property("syncCrosshairPrice").toDouble(),100.0);
     QEvent leave(QEvent::Leave);QApplication::sendEvent(passive,&leave);QCOMPARE(primary->property("syncCrosshairMs").toLongLong(),0);
     QCOMPARE(activeHttp.calls,activeCalls);QCOMPARE(passiveHttp.calls,passiveCalls);QCOMPARE(outbound.size(),1);
-    layout->setCurrentIndex(layout->findData(1));QVERIFY(!menu->isEnabled());QCOMPARE(primary->property("syncCrosshairMs").toLongLong(),0);
+    layout->setCurrentIndex(layout->findData(1));QVERIFY(!menu->isEnabled());QCOMPARE(menu->toolTip(), QStringLiteral("2분할에서 쓸 수 있어요"));QCOMPARE(primary->property("syncCrosshairMs").toLongLong(),0);
 }
 void ChartWorkspaceTest::splitActivePanelKeepsFullIndicators(){
     ChartWorkspace view(nullptr,nullptr);view.indicatorPreferences()->markIntroSeen();view.resize(1440,900);view.show();

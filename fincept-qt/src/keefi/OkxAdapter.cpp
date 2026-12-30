@@ -1,4 +1,5 @@
 #include "keefi/OkxAdapter.h"
+#include "keefi/ReportRequests.h"
 #include "keefi/OkxProtocol.h"
 #include <QDateTime>
 #include <QJsonArray>
@@ -68,9 +69,13 @@ RequestSpec OkxAdapter::build(Operation op,const AccountRecord& a,const OrderInp
     const CredentialSet& credentials,qint64 now,QString* error) const {
     if(error) error->clear(); RequestSpec r; r.operation=op;
     const auto reject=[&](const QString& msg){if(error)*error=msg;return RequestSpec{};};
-    if(a.provider!="okx"||a.market!="spot"||a.region!=region_||a.environment!=environment_||
-        !okxRegionValid(region_)||!okxEnvironmentValid(environment_)) return reject("OKX 지역과 실전 현물 계정을 확인하세요.");
-    const bool noSymbol=op==Operation::Time||op==Operation::Markets||op==Operation::AccountConfig||op==Operation::Account||
+    const bool reportRead = op==Operation::FillHistory || op==Operation::FundingHistory;
+    const bool inMarket = reportRead
+        ? (in.historyInstrumentType=="SPOT" ? a.market=="spot" : a.market=="okx_futures")
+        : a.market=="spot";
+    if(a.provider!="okx"||!inMarket||a.region!=region_||a.environment!=environment_||
+        !okxRegionValid(region_)||!okxEnvironmentValid(environment_)) return reject("OKX 지역과 연결 시장을 확인하세요.");
+    const bool noSymbol=op==Operation::FillHistory||op==Operation::FundingHistory||op==Operation::Time||op==Operation::Markets||op==Operation::AccountConfig||op==Operation::Account||
         op==Operation::FundingBalance||op==Operation::OpenOrders;
     if(!noSymbol&&!okxInstrumentValid(in.symbol)) return reject("OKX 현물 종목 형식이 올바르지 않습니다.");
     const auto quote=in.symbol.section('-',1,1); QByteArray path; Params p; QJsonObject b;
@@ -92,6 +97,21 @@ RequestSpec OkxAdapter::build(Operation op,const AccountRecord& a,const OrderInp
     case Operation::Commissions: path="/api/v5/account/trade-fee";r.authenticated=true;p={{"instType","SPOT"},{"instId",in.symbol}};break;
     case Operation::BuyingPower: path="/api/v5/account/max-avail-size";r.authenticated=true;
         p={{"instId",in.symbol},{"tdMode","cash"},{"tradeQuoteCcy",quote}};break;
+    case Operation::FillHistory: case Operation::FundingHistory: {
+        const bool funding = op == Operation::FundingHistory;
+        if (!report::okxFamilyAllowed(in.historyInstrumentType,region_) || !report::validWindow(in.startTimeMs,in.endTimeMs)
+            || !in.symbol.isEmpty() || (!in.cursor.isEmpty() && !okxOrderIdValid(in.cursor))
+            || (funding ? (in.historyInstrumentType=="SPOT" || (in.historySubtype!="173" && in.historySubtype!="174"))
+                        : !in.historySubtype.isEmpty()))
+            return reject("OKX 조회 시장과 기간·페이지 범위를 확인해 주세요.");
+        r.authenticated = true;
+        path = funding ? "/api/v5/account/bills-archive" : "/api/v5/trade/fills-history";
+        p={{"instType",in.historyInstrumentType},{"begin",QString::number(in.startTimeMs)},
+           {"end",QString::number(in.endTimeMs)},{"limit","100"}};
+        if (funding) p.append(Params::value_type{"subType",in.historySubtype});
+        if (!in.cursor.isEmpty()) p.append(Params::value_type{"after",in.cursor});
+        break;
+    }
     case Operation::OpenOrders: case Operation::History: {
         r.authenticated=true; path=op==Operation::OpenOrders ? "/api/v5/trade/orders-pending":"/api/v5/trade/orders-history";
         p={{"instType","SPOT"},{"limit","100"}};

@@ -280,7 +280,8 @@ const QSet<QString>& activeWriters() {
                                 QStringLiteral("KEEFI/KEEFI.ini.lock"),
                                 QStringLiteral("credentials.keefi-vault.lock"), QStringLiteral("assets.keefi.lock"),
                                 QStringLiteral("assets-current.keefi.lock"), QStringLiteral("swaps.keefi.lock"),
-                                QStringLiteral("prices.keefi.lock"), QStringLiteral("imported-records.keefi.lock")})
+                                QStringLiteral("prices.keefi.lock"), QStringLiteral("imported-records.keefi.lock"),
+                                QStringLiteral("reports.keefi.lock")})
             result.insert(name);
         return result;
     }();

@@ -1,4 +1,5 @@
 #include "keefi/ResponseJournal.h"
+#include "keefi/ReportRequests.h"
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QMutex>
@@ -50,7 +51,7 @@ void ResponseJournal::recordTrading(Operation operation, const QByteArray& metho
     // credentials. They are dropped here, before any copy exists, whatever the status.
     // Private Earn and deposit/withdrawal responses (addresses, txids, amounts)
     // are omitted before body copies or hashes exist.
-    if (operation == Operation::Authenticate || operation == Operation::EarnRead || operation == Operation::FundFlowRead) return;
+    if (report::reportOperation(operation) || operation == Operation::Authenticate || operation == Operation::EarnRead || operation == Operation::FundFlowRead) return;
     record("trading", operationName(operation), method, url, authenticated, result);
 }
 

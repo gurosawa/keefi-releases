@@ -6,11 +6,12 @@
 using namespace keefi;
 namespace {
 constexpr auto Broker = KiwoomBudgetLane::ExistingBroker;
-constexpr auto Display = KiwoomBudgetLane::Display;
 constexpr auto Catalogue = KiwoomBudgetRequest::UsCatalogue;
 }
 class KiwoomRequestBudgetTest final : public QObject {
     Q_OBJECT
+    // Qt's X11 native interface also declares Display in the global namespace.
+    static constexpr auto Display = KiwoomBudgetLane::Display;
   private slots:
     void defaultsShareOneProcessGate() {
         const auto first=KiwoomRequestBudget::shared(), second=KiwoomRequestBudget::shared();

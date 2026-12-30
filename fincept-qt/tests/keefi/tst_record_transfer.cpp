@@ -1,4 +1,5 @@
 #include "keefi/RecordTransfer.h"
+#include "keefi/ReportStore.h"
 #include "keefi/AssetsLedger.h"
 #include "keefi/SwapJournal.h"
 #include "keefi/SolanaTransactionCodec.h"
@@ -65,9 +66,27 @@ class RecordTransferTests final:public QObject {
         QVERIFY(QFile::copy(history.filePath(),source.filePath("assets.keefi.archive-fixture.keefi")));QVERIFY(history.append({snapshot("two")},{},{}));
         AssetsLedger latest(&sourceVault,source.filePath("assets-current.keefi"));QVERIFY(latest.open(true));QVERIFY(latest.replaceLatest({snapshot("latest")},{}));
         SwapJournal journal(&sourceVault,source.filePath("swaps.keefi"));QVERIFY(journal.open(true));QVERIFY(journal.upsert(swap()));QVERIFY(sourceVault.setPendingOperations({pending()}));
+        report::Store sourceReports(sourceVault), targetReports(targetVault);
+        QVERIFY(sourceReports.load());
+        QVERIFY(targetReports.load());
+        const auto review = report::reviewKey(QDate(2026, 12, 26), report::PersonalScope);
+        auto sourceBook = sourceReports.journal(), targetBook = targetReports.journal();
+        sourceBook.reviews[review].memo = "PRIVATE_REVIEW_EXCLUDED";
+        sourceBook.reviews[review].photo = "PRIVATE_PHOTO_EXCLUDED";
+        sourceBook.templates["weekly"] = "PRIVATE_TEMPLATE_EXCLUDED";
+        targetBook.reviews[review].memo = "UNCHANGED_DESTINATION_REVIEW";
+        QVERIFY(sourceReports.commit(sourceBook, sourceReports.generation()));
+        QVERIFY(targetReports.commit(targetBook, targetReports.generation()));
+        const auto sourceReportBytes = read(sourceReports.path());
+        const auto targetReportBytes = read(targetReports.path());
+        QVERIFY(!sourceReportBytes.isEmpty() && !targetReportBytes.isEmpty());
         RecordTransfer from(sourceVault),to(targetVault);QVERIFY(from.initialize());QVERIFY(to.initialize());RecordTransferBundle collected;QString error;
         QVERIFY2(from.collect({},&history,&journal,&collected,&error,&latest),qPrintable(error));QCOMPARE(collected.records.size(),7);QVERIFY(!collected.sourceSummary.isEmpty());
         const auto json=QJsonDocument(collected.records).toJson(QJsonDocument::Compact);
+        QVERIFY(!json.contains("PRIVATE_REVIEW_EXCLUDED"));
+        QVERIFY(!json.contains("PRIVATE_PHOTO_EXCLUDED"));
+        QVERIFY(!json.contains(sourceBook.reviews[review].photo.toBase64()));
+        QVERIFY(!json.contains("PRIVATE_TEMPLATE_EXCLUDED"));
         for(const auto& forbidden:QList<QByteArray>{"FAKE_FINANCIAL_KEY_MUST_NOT_EXPORT","FAKE_SECRET_MUST_NOT_EXPORT","FAKE_ALIAS_MUST_NOT_EXPORT",Fingerprint.toUtf8(),Binding.toUtf8(),"connectionBinding","fingerprint","credentialRef","phantomAccountId","jupiterAccountId","transactionBytes","quotes"})QVERIFY2(!json.contains(forbidden),forbidden.constData());
         QVERIFY(json.contains("FAKE_OFFICIAL_ORDER"));QVERIFY(json.contains("FAKE_OFFICIAL_FILL"));QVERIFY(json.contains("submitted_unknown"));QVERIFY(json.contains("FAKE_ORIGINAL_CLIENT"));
         auto packagePassword=SecureBuffer::fromUtf8(PackagePassword);QByteArray encoded,other;QVERIFY2(RecordTransfer::encodePackage(collected,packagePassword,&encoded,&error),qPrintable(error));QVERIFY(RecordTransfer::encodePackage(collected,packagePassword,&other));QVERIFY(encoded!=other);
@@ -77,6 +96,11 @@ class RecordTransferTests final:public QObject {
         QVERIFY2(to.commit(decoded,to.generation(),&receipt,&error),qPrintable(error));QCOMPARE(receipt.added,7);QCOMPARE(read(targetVault.filePath()),vaultBefore);QCOMPARE(targetVault.accounts().size(),1);QCOMPARE(targetVault.pendingOperations(),QJsonArray{pending()});QCOMPARE(accountChanges.size(),0);QCOMPARE(read(targetAssets.filePath()),targetAssetBytes);QCOMPARE(read(target.filePath("swaps.keefi")),targetJournalBytes);QCOMPARE(sourceVault.pendingOperations(),sourcePending);QCOMPARE(journal.records(),sourceJournal);
         const auto before=read(to.filePath());QVERIFY(to.commit(decoded,to.generation(),&receipt));QCOMPARE(receipt.added,0);QCOMPARE(receipt.duplicates,7);QCOMPARE(read(to.filePath()),before);
         targetVault.lock();QVERIFY(to.records().isEmpty());QVERIFY(targetVault.unlock(Password));QVERIFY(to.open());QCOMPARE(to.records(),decoded.records);
+        QVERIFY(targetReports.load());
+        QVERIFY(targetReports.journal() == targetBook);
+        QVERIFY(sourceReports.journal() == sourceBook);
+        QCOMPARE(read(sourceReports.path()), sourceReportBytes);
+        QCOMPARE(read(targetReports.path()), targetReportBytes);
         RecordTransferBundle reexport;QVERIFY(to.collect({},&targetAssets,&targetJournal,&reexport));for(const auto& original:decoded.records)QVERIFY(reexport.records.contains(original)); // original origin survives another profile
     }
     void conflictRejectsEntireImportAndPreservesCiphertext(){

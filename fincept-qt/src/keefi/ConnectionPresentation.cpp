@@ -3,6 +3,7 @@
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/KeefiVisuals.h"
+#include <QAbstractItemView>
 #include <QDateTime>
 #include <QPainter>
 
@@ -107,39 +108,46 @@ int ConnectionListModel::rowForAccount(const QString& id) const {
     return -1;
 }
 
+bool ConnectionListModel::preferMarket(const QString& id) {
+    if (id == preferredMarketId_) return false;
+    const int before = rowForAccount(preferredMarketId_);
+    preferredMarketId_ = id;
+    const int after = rowForAccount(id);
+    if (before >= 0 && before != after) emit dataChanged(index(before), index(before));
+    if (after >= 0) emit dataChanged(index(after), index(after));
+    return true;
+}
+
 QVariant ConnectionListModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid() || index.row() >= groups_.size()) return {};
     const auto& group = groups_[index.row()];
     const auto& first = group.accounts.first();
     const auto* provider = AccountModel::provider(first.provider);
-    // One line under the name: the service, its markets when it has several,
-    // then what needs attention or when it was last read. Live is the only
-    // environment for new connections, so only an older one is named.
-    QStringList parts{provider ? provider->label : first.provider};
-    if (first.environment != "live" && first.environment != "mainnet") parts.append(connectionEnvironmentName(first.environment));
-    if (group.accounts.size() > 1) {
-        QStringList markets;
-        for (const auto& account : group.accounts) markets.append(connectionMarketName(account.market));
-        parts.append(markets.join(QStringLiteral("·")));
-    }
-    QString status;
-    qint64 latest = 0;
+    // A failing market takes priority over a healthy sibling. Its status,
+    // timestamp and recovery action must all refer to the same connection.
+    auto target = states_.value(first.id);
+    target.account = first;
+    QStringList aliases;
     for (const auto& account : group.accounts) {
-        if (AccountModel::isProviderSuspended(account.provider)) { status = QObject::tr("연결 비활성"); break; }
-        const auto c = states_.value(account.id);
-        if (connectionNeedsAttention(c)) { status = connectionStateName(c); break; }
-        latest = qMax(latest, c.receivedAtMs);
+        if (!aliases.contains(account.alias)) aliases.append(account.alias);
+        auto candidate = states_.value(account.id);
+        candidate.account = account;
+        const bool problem = connectionNeedsAttention(candidate);
+        const bool currentProblem = connectionNeedsAttention(target);
+        if ((problem && !currentProblem) || (problem == currentProblem && account.id == preferredMarketId_))
+            target = candidate;
     }
-    if (status.isEmpty() && latest > 0) {
-        const auto time = QDateTime::fromMSecsSinceEpoch(latest);
-        status = QObject::tr("%1 조회").arg(time.toString(time.date() == QDate::currentDate() ? "HH:mm" : "MM-dd HH:mm"));
-    }
-    if (status.isEmpty()) status = connectionStateName(states_.value(first.id));
-    parts.append(status);
-    const auto context = parts.join(QStringLiteral(" · "));
-    if (role == Qt::DisplayRole) return first.alias;
+    QString context = provider ? provider->label : first.provider;
+    if (first.environment != "live" && first.environment != "mainnet")
+        context += " · " + connectionEnvironmentName(first.environment);
+    auto status = connectionStateName(target);
+    if (group.accounts.size() > 1) status = connectionMarketName(target.account.market) + " · " + status;
+    if (role == Qt::DisplayRole) return aliases.join(" / ");
     if (role == ProviderRole) return first.provider;
     if (role == ContextRole) return context;
+    if (role == ReadStateRole) return status;
+    if (role == LastReadRole) return connectionLastSuccess(target.receivedAtMs);
+    if (role == ActionTargetRole) return target.account.id;
     QStringList lines;
     QList<bool> problems;
     for (const auto& account : group.accounts) {
@@ -153,9 +161,9 @@ QVariant ConnectionListModel::data(const QModelIndex& index, int role) const {
     if (role == StatusLinesRole) return lines;
     if (role == ProblemLinesRole) return QVariant::fromValue(problems);
     if (role == Qt::ToolTipRole)
-        return plainToolTip(first.alias + "\n" + context + "\n" + lines.join('\n'));
+        return plainToolTip(aliases.join(" / ") + "\n" + context + "\n" + lines.join('\n'));
     if (role == Qt::AccessibleTextRole)
-        return first.alias + "\n" + context + "\n" + lines.join('\n');
+        return aliases.join(" / ") + "\n" + context + "\n" + lines.join('\n');
     return {};
 }
 
@@ -175,6 +183,7 @@ void ConnectionListModel::refresh(const QList<AccountRecord>& accounts, const QL
     const bool reset = oldIds != newIds;
     if (reset) beginResetModel();
     groups_ = next;
+    if (rowForAccount(preferredMarketId_) < 0) preferredMarketId_.clear();
     states_.clear();
     for (const auto& state : states) states_.insert(state.account.id, state);
     if (reset) endResetModel();
@@ -182,7 +191,18 @@ void ConnectionListModel::refresh(const QList<AccountRecord>& accounts, const QL
 }
 
 QSize ConnectionRowDelegate::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const {
-    return {240, 62}; // the name and one status line; markets and times live in the detail
+    return {240, 82};
+}
+
+QRect ConnectionRowDelegate::actionRect(const QRect& row, const QWidget& controls) {
+    const int width = qBound(0, controls.sizeHint().width(), qMax(0, row.width()));
+    return {row.right() + 1 - width, row.top(), width, row.height()};
+}
+
+void ConnectionRowDelegate::updateEditorGeometry(QWidget* editor, const QStyleOptionViewItem& option,
+                                                 const QModelIndex&) const {
+    // Leave the text region to QListView for hover, tooltips and selection.
+    editor->setGeometry(actionRect(option.rect, *editor));
 }
 
 void ConnectionRowDelegate::paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const {
@@ -194,16 +214,23 @@ void ConnectionRowDelegate::paint(QPainter* painter, const QStyleOptionViewItem&
         painter->setPen(themeColors().accent);
         painter->drawRect(option.rect.adjusted(1, 1, -2, -2));
     }
-    const auto rect = option.rect.adjusted(12, 10, -12, -10);
+    const auto* view = qobject_cast<const QAbstractItemView*>(parent());
+    const auto* controls = view ? view->indexWidget(index) : nullptr;
+    const int reserved = controls ? actionRect(option.rect, *controls).width() : 0;
+    const auto rect = option.rect.adjusted(12, 9, -reserved - 8, -9);
     auto draw = [&](const QString& text, int y, QColor color, bool strong) {
         painter->setPen(color);
         const QRect line(rect.left(), y, rect.width(), 21);
-        drawLedgerText(*painter,line,text,strong?FontRole::SecondaryStrong14:FontRole::Caption12);
+        const auto role = strong ? FontRole::SecondaryStrong14 : FontRole::Caption12;
+        const QFontMetrics metrics(KeefiFonts::font(role));
+        drawLedgerText(*painter, line, metrics.elidedText(text, Qt::ElideRight, line.width()), role);
     };
-    draw(index.data().toString(), rect.top(), themeColors().text, true);
+    draw(index.data(ConnectionListModel::ContextRole).toString() + " · " + index.data().toString(),
+         rect.top(), themeColors().text, true);
     const auto problems = index.data(ConnectionListModel::ProblemLinesRole).value<QList<bool>>();
-    draw(index.data(ConnectionListModel::ContextRole).toString(), rect.top() + 21,
-         problems.contains(true) ? themeColors().accentText : themeColors().text3, false);
+    draw(index.data(ConnectionListModel::ReadStateRole).toString(), rect.top() + 21,
+         problems.contains(true) ? themeColors().accentText : themeColors().text2, false);
+    draw(index.data(ConnectionListModel::LastReadRole).toString(), rect.top() + 42, themeColors().text3, false);
     painter->restore();
 }
 

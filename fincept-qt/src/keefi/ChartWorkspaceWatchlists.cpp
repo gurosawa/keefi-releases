@@ -1,4 +1,7 @@
 #include "keefi/ChartWorkspace.h"
+#include "keefi/ActionMenu.h"
+#include "keefi/ActionControls.h"
+#include "keefi/LocalMenuControls.h"
 #include "keefi/ChartWorkspacePresentation_p.h"
 #include "keefi/PlainToolTip.h"
 #include "keefi/ChartGridView.h"
@@ -18,7 +21,6 @@
 #include "keefi/KeefiFonts.h"
 
 #include <QStandardItemModel>
-#include <QPainter>
 #include <QBoxLayout>
 #include <QDateTime>
 #include <QLabel>
@@ -45,7 +47,6 @@
 #include <QList>
 #include <QMap>
 #include <QObject>
-#include <QPaintEvent>
 #include <QPair>
 #include <QPointer>
 #include <QRectF>
@@ -67,21 +68,6 @@
 namespace keefi {
 using namespace chart_workspace_detail;
 namespace {
-class InstrumentListMenu final : public QMenu {
-public:
-    using QMenu::QMenu;
-protected:
-    void paintEvent(QPaintEvent* event) override {
-        QMenu::paintEvent(event);
-        for(auto* action:actions())if(action->objectName()=="chartListRemoveList"&&action->isVisible()) {
-            const auto area=actionGeometry(action);if(area.isEmpty())continue;
-            QPainter painter(this);painter.setClipRect(area);
-            painter.fillRect(area,activeAction()==action?themeColors().surface:themeColors().input);
-            painter.setPen(action->isEnabled()?themeColors().danger:themeColors().text3);
-            drawLedgerText(painter,QRectF(area).adjusted(12,0,-12,0),action->text(),FontRole::Caption12);
-        }
-    }
-};
 QString askListText(QWidget* parent, const QString& title, const QString& label, const QString& value = {}) {
     QInputDialog dialog(parent);
     dialog.setObjectName("chartWatchlistTextDialog");
@@ -444,13 +430,14 @@ void ChartWorkspace::updateWatchlistRows(bool neededForSplit) {
     refreshMarketLedger();refreshTrendDemands();
 }
 void ChartWorkspace::buildWatchlistMenu() {
-    listMenu_ = new InstrumentListMenu(listMenuButton_);
+    listMenu_ = new ActionMenu(listMenuButton_);
     listMenu_->setFont(KeefiFonts::font(FontRole::Caption12));
     setThemeStyle(listMenu_,QStringLiteral("QMenu{background:${input};color:${text};border:1px solid ${field};border-radius:6px;padding:4px;} QMenu::item{min-height:20px;padding:4px 12px;margin:0 2px;border-radius:4px;} QMenu::item:selected{background:${surface};} QMenu::item:disabled{color:${text3};} QMenu::separator{height:1px;background:${rule};margin:4px 8px;}"));
     listMenuButton_->setMenu(listMenu_);
     auto* trend=new QAction(tr("관심 추세표"),listMenu_);trend->setObjectName("chartListShowTrend");trend->setCheckable(true);
     connect(trend,&QAction::toggled,trendToggle_,&QPushButton::setChecked);
     auto* sort=new QMenu(tr("목록 정렬"),listMenu_);
+    applyLocalMenuStyle(sort);
     for(const auto& option:QList<QPair<QString,QString>>{{"auto",tr("기본 · 전체·보유는 거래대금순, 관심은 저장한 순서")},{"gainers",tr("상승률순")},{"losers",tr("하락률순")},{"cap",tr("시가총액순")},{"value",tr("24시간 거래대금순")},{"manual",tr("저장한 순서")},{"name",tr("이름순")}}) {
         auto* value=sort->addAction(option.second);value->setObjectName("chartBrowserSort_"+option.first);
         connect(value,&QAction::triggered,this,[this,key=option.first]{browserSort_=key;browserStates_[browserMarket_].sort=key;if(browserSortSelector_){const QSignalBlocker block(browserSortSelector_);browserSortSelector_->setCurrentIndex(browserSortSelector_->findData(key));}refreshWatchlistRows();});
@@ -503,7 +490,11 @@ void ChartWorkspace::buildWatchlistMenu() {
         QComboBox target(&dialog); target.setObjectName("chartWatchlistTargetSection"); target.addItem(tr("섹션 없음"), QString{});
         for (const auto& section : list.sections) target.addItem(section.name, section.id);
         layout->addWidget(&target);
-        QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog); layout->addWidget(&buttons);
+        QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons.button(QDialogButtonBox::Ok)->setText(tr("섹션 이동"));
+        buttons.button(QDialogButtonBox::Cancel)->setText(tr("취소"));
+        setActionRole(buttons.button(QDialogButtonBox::Ok), ActionRole::Primary);
+        layout->addWidget(&buttons);
         connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept); connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         if (dialog.exec() != QDialog::Accepted) return;
         for (qsizetype i = 0; i < list.entries.size(); ++i) if (list.entries[i].identity == identity) {
@@ -548,7 +539,25 @@ void ChartWorkspace::buildWatchlistMenu() {
                 break;
             }
         });
-    auto* removeList=action(tr("리스트 삭제"), "chartListRemoveList", true, [this] { if (watchlists_) watchlists_->removeList(currentListId()); });
+    auto* removeList = action(tr("리스트 삭제"), "chartListRemoveList", true, [this] {
+        if (!watchlists_ || findChild<QMessageBox*>("confirmWatchlistDeletion")) return;
+        const auto list = watchlists_->userList(currentListId());
+        if (list.id.isEmpty()) return;
+        auto* dialog = new QMessageBox(QMessageBox::Warning, tr("관심 목록 삭제"),
+            tr("‘%1’ 목록과 이 목록에 저장한 종목 %2개를 삭제할까요? 다른 목록과 계좌는 그대로 유지됩니다.")
+                .arg(list.name, QString::number(list.entries.size())), QMessageBox::NoButton, this);
+        dialog->setObjectName("confirmWatchlistDeletion");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* remove = configureDeletion(dialog, tr("목록 삭제"));
+        const auto owner = watchlists_;
+        connect(dialog, &QMessageBox::buttonClicked, this, [this, owner, list, remove](QAbstractButton* clicked) {
+            if (clicked != remove || !owner || watchlists_ != owner) return;
+            if (owner->userList(list.id) != list || !owner->removeList(list.id))
+                showListMessage(tr("목록이 변경됐어요. 내용을 확인한 뒤 다시 시도해 주세요."), true);
+        });
+        dialog->open();
+    });
+    removeList->setProperty("tone", "error");
     listMenu_->removeAction(removeList);
     listMenu_->addSeparator();
     action(tr("CSV 가져오기"), "chartListImportCsv", false, [this] {
@@ -580,6 +589,7 @@ void ChartWorkspace::buildWatchlistMenu() {
     action(tr("리스트 알림 설정"), "chartListAlerts", false, [this] { if (!currentListId().isEmpty()) emit listAlertsRequested(currentListId()); });
     listMenu_->addSeparator();listMenu_->addAction(removeList);
     auto* recent = new QMenu(tr("최근 사용한 리스트"),listMenu_);
+    applyLocalMenuStyle(recent);
     recent->setObjectName("chartListRecent");
     connect(recent, &QMenu::aboutToShow, this, [this, recent] {
         recent->clear();

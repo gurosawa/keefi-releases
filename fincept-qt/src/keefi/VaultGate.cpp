@@ -47,6 +47,7 @@ VaultGate::VaultGate(bool exists,const QDateTime&,QWidget* parent)
     auto* themeBox=new QWidget(this);themeBox->setObjectName("vaultGateTheme");
     auto* theme=new QHBoxLayout(themeBox);theme->setContentsMargins(0,0,0,0);theme->setSpacing(2);
     auto* light=new QPushButton(tr("흰"),themeBox);auto* dark=new QPushButton(tr("검"),themeBox);
+    light->setAccessibleName(tr("밝은 테마")); dark->setAccessibleName(tr("어두운 테마"));
     auto* themeChoice=new QButtonGroup(this);themeChoice->setExclusive(true);
     light->setObjectName("vaultGateLight");dark->setObjectName("vaultGateDark");
     for(auto* button:{light,dark}){button->setCheckable(true);button->setAutoExclusive(true);applySegmentedControlStyle(button, CompactButtonHeight);themeChoice->addButton(button);theme->addWidget(button);}
@@ -117,6 +118,7 @@ VaultGate::VaultGate(bool exists,const QDateTime&,QWidget* parent)
         QLabel#vaultGateSafety { color:${danger}; }
         QLabel[tone="error"] { color:${danger}; }
         QPushButton#submitVault { background:${text}; color:${bg}; border:0; border-radius:6px; font-weight:600; }
+        QPushButton#submitVault:focus { border:2px solid ${primaryFocus}; }
         QPushButton#submitVault:disabled { background:transparent; color:${text3}; border:1px dashed ${field}; }
         QPushButton[gateLink="true"] { background:transparent; color:${text2}; border:2px solid transparent; border-radius:6px; padding:0 6px; }
         QPushButton[gateLink="true"]:hover { color:${text}; }

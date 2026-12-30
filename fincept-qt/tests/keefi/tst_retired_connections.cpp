@@ -101,6 +101,7 @@ private slots:
                 replacement["account_number"] = "12345678";
                 replacement["product_code"] = "01";
             }
+            QVERIFY(!vault.renameAccount(account.id, "비활성 계좌 이름 변경 불가"));
             QVERIFY(!vault.replaceCredentials(account.id, replacement));
             QVERIFY(!vault.addAccount(candidate, replacement, StorageMode::EncryptedVault));
             QVERIFY(!portfolio.broker(account.id));
@@ -164,6 +165,8 @@ private slots:
         const auto id = vault.accounts().first().id;
         vault.lock(); QVERIFY(retireSyntheticAccount(path, environment));
         QVERIFY(vault.unlock(Password)); QCOMPARE(vault.accounts().first().environment, environment);
+        QVERIFY(!vault.renameAccount(id, "은퇴 계좌 이름 변경 불가"));
+        QCOMPARE(vault.accounts().first().environment, environment);
         RecordingTransport transport;
         if (market == "spot") {
             TradingController controller(vault, &transport);

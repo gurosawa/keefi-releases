@@ -378,6 +378,9 @@ bool persist(const QString& path,const SecureBuffer& key,const SecureBuffer& pla
 // Only owner-thread state contains decoded records or a derived ledger key.
 struct WindowRows {
     qint64 fromMs=0,toMs=0,nextEligibleMs=0;
+    bool idsOnly=false;
+    QSet<QString> candidates;
+    QMap<QString,AssetRecordId> matchingIds;
     QMap<QString,AssetSnapshot> snapshots;
     QMap<QString,AssetQuote> quotes;
     bool future(qint64 time){
@@ -387,6 +390,14 @@ struct WindowRows {
     }
     bool consume(const SecureBuffer& plain,QString* error,bool legacy=false){
         Contents contents;if(!unpack(plain,&contents,legacy))return fail(error,"자산 이력의 형식을 확인하지 못했습니다.");
+        if(idsOnly){
+            const auto match=[this](const AssetRecordId& r){
+                if(!r.id.isEmpty()&&candidates.contains(r.id))matchingIds.insert(r.id+QChar(0)+r.provider+QChar(0)+r.market,r);
+            };
+            for(const auto& event:std::as_const(contents.events))match({event.officialId,{},{}});
+            for(const auto& order:std::as_const(contents.orders))match({order.orderId,order.provider,order.market});
+            return true;
+        }
         for(const auto& row:contents.snapshots){
             if(row.timeMs<fromMs||future(std::max({row.timeMs,row.evidence.sourceTimeMs,row.evidence.receivedAtMs})))continue;
             const auto id=key(row);const auto previous=snapshots.constFind(id);
@@ -411,6 +422,7 @@ struct WindowRows {
 struct WindowRead {
     WindowRows rows;SecureBuffer key;QStringList paths;QString error;
     bool consumeOpen=false;AssetsLedger::HistoryWindowCallback callback;
+    AssetsLedger::MatchingIdsCallback idsCallback;
 };
 struct CipherRead {
     QString path,error;QByteArray bytes;std::atomic_bool cancelled=false;bool success=false;
@@ -517,10 +529,20 @@ bool AssetsLedger::readWindow(qint64 fromMs,qint64 toMs,HistoryWindow* output,QS
     }catch(const std::exception&){return fail(error,"보호된 자산 이력을 읽지 못했습니다.");}
 }
 void AssetsLedger::readWindowAsync(qint64 fromMs,qint64 toMs,HistoryWindowCallback callback){
+    beginRead(fromMs,toMs,std::move(callback),{},{});
+}
+void AssetsLedger::readMatchingIdsAsync(QSet<QString> candidates,MatchingIdsCallback callback){
+    if(callback)beginRead(0,0,{},std::move(candidates),std::move(callback));
+}
+void AssetsLedger::beginRead(qint64 fromMs,qint64 toMs,HistoryWindowCallback callback,
+                             QSet<QString> candidates,MatchingIdsCallback idsCallback){
     cancelWindowRead();
     auto request=std::make_unique<WindowRead>();request->rows.fromMs=fromMs;request->rows.toMs=toMs;request->callback=std::move(callback);
+    request->rows.idsOnly=bool(idsCallback);
+    request->rows.candidates=std::move(candidates);
+    request->idsCallback=std::move(idsCallback);
     try{
-        if(fromMs<=0||toMs<fromMs)request->error=QStringLiteral("이력 조회 시각 범위가 올바르지 않습니다.");
+        if(!request->rows.idsOnly && (fromMs<=0||toMs<fromMs))request->error=QStringLiteral("이력 조회 시각 범위가 올바르지 않습니다.");
         else if(!d_->vault||!d_->vault->isUnlocked())request->error=QStringLiteral("금고를 열면 오늘 이력을 조회할 수 있습니다.");
         else{
             const auto archives=archiveFiles();const bool opened=isOpen();const QDir directory(QFileInfo(d_->path).absolutePath());
@@ -579,12 +601,18 @@ void AssetsLedger::readWindowStep(){
 void AssetsLedger::finishWindowRead(bool success,const QString& error){
     if(!d_->window)return;
     auto request=std::move(d_->window);auto callback=std::move(request->callback);
+    auto idsCallback=std::move(request->idsCallback);
+    QList<AssetRecordId> matches;
     HistoryWindow output;auto message=error;
-    try{if(success)output=request->rows.result();}
+    try{
+        if(success && idsCallback)matches=request->rows.matchingIds.values();
+        else if(success)output=request->rows.result();
+    }
     catch(const std::exception&){success=false;output={};message=QStringLiteral("보호된 자산 이력을 읽지 못했습니다.");}
     if(!success&&message.isEmpty())message=QStringLiteral("오늘 기록을 읽지 못했습니다.");
     request.reset(); // No derived key remains while client code handles the result.
-    if(callback)callback(success,std::move(output),message);
+    if(idsCallback)idsCallback(success,std::move(matches),message);
+    else if(callback)callback(success,std::move(output),message);
 }
 bool AssetsLedger::appendWithArchive(const QList<AssetSnapshot>& s,const QList<AssetEvent>& e,const QList<AssetQuote>& q,const QList<AssetOrderObservation>& orders,QString* error,bool background){
     if(isWriting())return fail(error,"자산 이력을 저장 중입니다.");

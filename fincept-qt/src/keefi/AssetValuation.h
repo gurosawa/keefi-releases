@@ -10,6 +10,8 @@ struct AssetEvidence {
     bool complete = false;
     bool operator==(const AssetEvidence&) const = default;
 };
+// Prices are ordered by their original time. Without one only the receipt tells.
+inline qint64 priceTime(const AssetEvidence& e) { return e.sourceTimeMs > 0 ? e.sourceTimeMs : e.receivedAtMs; }
 enum class AssetComponentKind { Holding, Cash, Equity, Liability, BuyingPower, Withdrawable,
     PositionNotional, UnrealizedPnl, ProviderPnl };
 struct AssetComponent {
@@ -39,6 +41,9 @@ struct AssetQuote {
     AssetEvidence evidence;
     bool operator==(const AssetQuote&) const = default;
 };
+// Whether a price was observed after the known one of the same market. Two prices can carry the same instant: the
+// source names the later one last. The same price once more is no new observation.
+bool observedLater(const AssetQuote& next, const AssetQuote& known);
 enum class AssetEventKind { ExternalIn, ExternalOut, TransferIn, TransferOut, Fee, Funding,
     Fill, Dividend, CorporateAction, Unknown };
 struct AssetEvent {
@@ -55,6 +60,11 @@ struct AssetOrderObservation {
     QString side, type, status, price, quantity, executed, quoteAmount, quantityUnit, currency;
     AssetEvidence evidence;
     bool operator==(const AssetOrderObservation&) const = default;
+};
+// The number of a recorded order or movement, and where it counts. A movement does not say where.
+struct AssetRecordId {
+    QString id, provider, market;
+    bool operator==(const AssetRecordId&) const = default;
 };
 struct AssetValueRow {
     QString accountScope, componentId, asset, quantity, value, currency, unrealizedPnl, reason;

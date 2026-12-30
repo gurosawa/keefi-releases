@@ -102,7 +102,16 @@ def check(old_bundle, archive, probe):
                     installer.terminate()
                     installer.wait(timeout=15)
                 for pid in running(exe):
-                    os.kill(pid, signal.SIGTERM)
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                # Do not reopen the synthetic profile until the relaunched
+                # app has released its writer lock.
+                deadline = time.monotonic() + 15
+                while running(exe):
+                    require(time.monotonic() < deadline, "Relaunched test app did not exit")
+                    time.sleep(0.1)
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
         subprocess.run([probe, "check", profile], check=True)
         require(stored_bytes(profile) == before, "Encrypted vault or profile identity changed")

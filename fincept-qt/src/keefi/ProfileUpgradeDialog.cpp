@@ -1,4 +1,5 @@
 #include "ProfileUpgradeDialog.h"
+#include "keefi/ActionControls.h"
 #include "CompactControls.h"
 #include "ProductIdentity.h"
 #include "VaultDialog.h"
@@ -79,6 +80,7 @@ ProfileUpgradeDialog::ProfileUpgradeDialog(const ProfileUpgradePlan& plan, QWidg
     cancel->setObjectName(QStringLiteral("profileUpgradeCancel"));
     auto* proceed = new QPushButton(QStringLiteral("계속"), this);
     proceed->setObjectName(QStringLiteral("profileUpgradeContinue"));
+    setActionRole(proceed, ActionRole::Primary);
     for (auto* button : {cancel, proceed}) {
         applyCompactButton(button);
         button->setAutoDefault(false);

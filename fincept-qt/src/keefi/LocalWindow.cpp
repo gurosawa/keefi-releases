@@ -4,6 +4,9 @@
 #include "keefi/ProfileSettings.h"
 #include "keefi/MarketFlowHistory.h"
 #include "keefi/LocalCheckBox.h"
+#include "keefi/LocalMenuControls.h"
+#include "keefi/ActionMenu.h"
+#include "keefi/ActionControls.h"
 #include "keefi/AccountModel.h"
 #include "keefi/ConnectionPresentation.h"
 #include "keefi/CompactControls.h"
@@ -40,6 +43,7 @@
 #include "keefi/StockChartSource.h"
 #include "keefi/WatchlistWorkspaceList.h"
 #include "keefi/KiwoomMarketStream.h"
+#include "keefi/TossMarketStream.h"
 #include "keefi/KeefiVisuals.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiFonts.h"
@@ -48,13 +52,12 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDialog>
-#include <QDesktopServices>
-#include <QUrl>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QKeySequence>
+#include <QShortcut>
 #include <QLabel>
 #include <QListView>
 #include <QSettings>
@@ -102,6 +105,21 @@ namespace keefi {
 using local_window_detail::textLabel;
 using local_window_detail::ledgerTextLabel;
 using local_window_detail::button;
+
+namespace {
+class AccountListView final : public QListView {
+  public:
+    using QListView::QListView;
+
+  protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QListView::resizeEvent(event);
+        // Switching between the side column and full width can resize the
+        // viewport twice. Keep the index widgets aligned to the final row.
+        updateEditorGeometries();
+    }
+};
+} // namespace
 
 LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, BackgroundTray* trayBackend)
     : QMainWindow(parent), vault_(vault), accounts_(accounts) {
@@ -173,6 +191,8 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     auto* lightChoice = new QPushButton(tr("흰"), themeSwitch);
     auto* darkChoice = new QPushButton(tr("검"), themeSwitch);
     lightChoice->setObjectName("themeLight"); darkChoice->setObjectName("themeDark");
+    lightChoice->setAccessibleName(tr("밝은 테마"));
+    darkChoice->setAccessibleName(tr("어두운 테마"));
     for (auto* choice : {lightChoice, darkChoice}) {
         choice->setProperty("themeChoice", true); choice->setCheckable(true); choice->setAutoExclusive(true); themeButtons->addWidget(choice);
     }
@@ -264,34 +284,41 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     connect(changePassword_, &QPushButton::clicked, this, [this] { openVaultDialog(int(VaultDialog::Mode::ChangePassword)); });
     connect(lockVault_, &QPushButton::clicked, this, &LocalWindow::lockAndClear);
     accountPanel_=new QWidget(central);auto* accountLayout=new QVBoxLayout(accountPanel_);accountLayout->setContentsMargins(0,0,0,0);
-    auto* accountHeading = new QHBoxLayout;
-    auto* accountTitle = textLabel(tr("연결 계좌"), central);
+    accountHeading_ = new QWidget(accountPanel_);
+    auto* headingLayout = new QHBoxLayout(accountHeading_);
+    headingLayout->setContentsMargins(0, 0, 0, 0);
+    auto* accountTitle = textLabel(tr("내 계좌"), accountHeading_);
     accountTitle->setProperty("type", "section");
-    accountHeading->addWidget(accountTitle);
-    accountHeading->addStretch();
-    const auto addGuide = [this, accountHeading](const QString& provider, const QString& title, const char* name) {
-        auto* guide = button(title + QStringLiteral(" ↗"), name, accountPanel_);
-        guide->setAccessibleName(tr("%1를 브라우저에서 열기").arg(title));
-        accountHeading->addWidget(guide);
-        connect(guide, &QPushButton::clicked, this, [this, provider, title] {
-            const auto* spec = AccountModel::provider(provider);
-            if (!spec || !QDesktopServices::openUrl(QUrl(spec->guideUrl)))
-                local_window_detail::showTransientFeedback(feedback_, tr("기본 브라우저에서 %1를 열 수 없어요.").arg(title));
-        });
-    };
-    addGuide("phantom", tr("팬텀 주소 복사 가이드"), "phantomAddressGuide");
-    addGuide("bithumb", tr("빗썸 연결 가이드"), "bithumbConnectionGuide");
-    addGuide("okx", tr("OKX 연결 가이드"), "okxConnectionGuide");
-    addAccount_ = button(tr("계좌 연결"), "addAccount", central);
-    addAccount_->setProperty("primary", true);
-    accountHeading->addWidget(addAccount_);
-    accountLayout->addLayout(accountHeading);
-    connect(addAccount_, &QPushButton::clicked, this, [this] { openAccountDialog(false); });
-    emptyState_ = textLabel({}, accountPanel_, "emptyAccountState");
+    headingLayout->addWidget(accountTitle);
+    headingLayout->addStretch();
+    accountLayout->addWidget(accountHeading_);
+    accountIntro_ = new QWidget(accountPanel_);
+    auto* intro = new QVBoxLayout(accountIntro_);
+    intro->setSpacing(12);
+    intro->setAlignment(Qt::AlignCenter);
+    emptyState_ = textLabel({}, accountIntro_, "emptyAccountState");
     emptyState_->setAlignment(Qt::AlignCenter);
-    accountLayout->addWidget(emptyState_, 1);
+    emptyState_->setProperty("type", "section");
+    emptyHint_ = textLabel({}, accountIntro_, "emptyAccountHint");
+    emptyHint_->setAlignment(Qt::AlignCenter);
+    emptyHint_->setProperty("type", "muted");
+    intro->addWidget(emptyState_);
+    intro->addWidget(emptyHint_);
+    auto* openAccounts = button(tr("금고 잠금 해제"), "unlockForAccounts", accountIntro_);
+    openAccounts->setProperty("primary", true);
+    intro->addWidget(openAccounts, 0, Qt::AlignHCenter);
+    connect(openAccounts, &QPushButton::clicked, this, [this] {
+        if (!vault_.isUnlocked() && vault_.exists())
+            openVaultDialog(int(VaultDialog::Mode::Unlock), {}, nullptr,
+                tr("금고를 열면 내 계좌에서 저장된 연결을 확인하고 새 계좌를 연결할 수 있어요."));
+    });
+    addAccount_ = button(tr("계좌 연결"), "addAccount", accountIntro_);
+    addAccount_->setProperty("primary", true);
+    intro->addWidget(addAccount_, 0, Qt::AlignHCenter);
+    accountLayout->addWidget(accountIntro_, 1);
+    connect(addAccount_, &QPushButton::clicked, this, [this] { openAccountDialog(false); });
     auto* accountArea = new QHBoxLayout;
-    accountList_ = new QListView(central);
+    accountList_ = new AccountListView(central);
     accountList_->setObjectName("accountList");
     connectionListModel_ = new ConnectionListModel(this);
     accountList_->setModel(connectionListModel_);
@@ -373,6 +400,14 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     statusRow->addWidget(accountReadTime_, 1, Qt::AlignVCenter);
     headerLayout->addLayout(statusRow);
 
+    auto* overview = textLabel({}, detailCard, "connectionOverview");
+    overview->setFont(KeefiFonts::font(FontRole::Secondary14));
+    overview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    overview->hide();
+    setThemeStyle(overview, QStringLiteral(
+        "QLabel#connectionOverview { color: ${text2}; background: ${surface}; padding: 12px; border-radius: 8px; }"));
+    detailsLayout->addWidget(overview);
+
     accountSteps_ = new QWidget(detailCard);
     accountSteps_->setObjectName("accountSteps");
     accountSteps_->setProperty("placeRow", true);
@@ -380,10 +415,77 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     auto* stepsLayout = new QGridLayout(accountSteps_);
     stepsLayout->setContentsMargins(14, 10, 14, 10);
     stepsLayout->setVerticalSpacing(8);
-    auto* more = new QPushButton(tr("연결 진단 ▾"), detailHeader);
-    more->setObjectName("accountMoreToggle");
-    more->setCheckable(true);
-    more->setProperty("disclose", true);
+    auto* menuButton = button(QStringLiteral("⋮"), "accountMenuButton", detailHeader);
+    menuButton->setAccessibleName(tr("선택한 계좌 관리"));
+    menuButton->setToolTip(tr("계좌 관리 (Shift+F10)"));
+    menuButton->setProperty("iconOnly", true);
+    identityRow->addWidget(menuButton);
+    accountMenu_ = new ActionMenu(accountPanel_);
+    accountMenu_->setObjectName("accountActionsMenu");
+    applyLocalMenuStyle(accountMenu_);
+    renameAccount_ = accountMenu_->addAction(tr("별칭 변경"), this, &LocalWindow::renameSelectedAccount);
+    renameAccount_->setObjectName("renameAccount");
+    replaceAccount_ = accountMenu_->addAction(tr("인증정보 교체"), this, [this] { openAccountDialog(true); });
+    replaceAccount_->setObjectName("replaceCredentials");
+    diagnoseAccount_ = accountMenu_->addAction(tr("연결 진단"));
+    diagnoseAccount_->setObjectName("accountMoreToggle");
+    diagnoseAccount_->setCheckable(true);
+    accountMenu_->addSeparator();
+    removeAccount_ = accountMenu_->addAction(tr("앱에서 연결 삭제"), this, &LocalWindow::removeSelectedAccount);
+    removeAccount_->setObjectName("removeAccount");
+    removeAccount_->setProperty("tone", "error");
+    connect(menuButton, &QPushButton::clicked, this, [this, menuButton] { openAccountMenu(menuButton); });
+    // A shared Binance key can have one spot and one futures registration.
+    // The compact list needs access to both without opening the detail pane.
+    auto* renameOther = new QAction(accountMenu_);
+    renameOther->setObjectName("renameOtherMarket");
+    accountMenu_->insertAction(replaceAccount_, renameOther);
+    auto* removeOther = accountMenu_->addAction(QString{});
+    removeOther->setObjectName("removeOtherMarket");
+    removeOther->setProperty("tone", "error");
+    const auto sibling = [this] {
+        const auto current = selectedAccount();
+        const auto group = connectionListModel_->groupAt(accountList_->currentIndex().row());
+        if (group.accounts.size() == 2 && !current.id.isEmpty())
+            for (const auto& entry : group.accounts)
+                if (entry.id != current.id) return entry;
+        return AccountRecord{};
+    };
+    const auto syncOther = [this, renameOther, removeOther, sibling] {
+        const auto other = sibling();
+        const bool show = securityReady_ && vault_.isUnlocked() && !other.id.isEmpty();
+        for (auto* action : {renameOther, removeOther}) {
+            action->setVisible(show);
+            action->setEnabled(show);
+            action->setData(show ? other.market : QString{});
+        }
+        renameOther->setText(show ? tr("%1 별칭 변경").arg(connectionMarketName(other.market)) : QString{});
+        removeOther->setText(show ? tr("앱에서 %1 연결 삭제").arg(connectionMarketName(other.market)) : QString{});
+    };
+    syncOther();
+    connect(accountMenu_, &QMenu::aboutToShow, this, syncOther);
+    connect(&vault_, &Vault::stateChanged, this, syncOther);
+    for (auto* action : {renameOther, removeOther}) {
+        connect(action, &QAction::triggered, this, [this, action, renameOther, sibling] {
+            const auto other = sibling();
+            if (!securityReady_ || !vault_.isUnlocked() || sensitiveDialog_ || other.id.isEmpty()
+                || other.market != action->data().toString()) return;
+            selectConnection(other.id);
+            if (action == renameOther) renameSelectedAccount();
+            else removeSelectedAccount();
+        });
+    }
+    auto* menuShortcut = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F10), accountPanel_);
+    menuShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(menuShortcut, &QShortcut::activated, this, [this, menuButton] {
+        auto* row = accountList_->indexWidget(accountList_->currentIndex());
+        openAccountMenu(accountList_->isVisible() && row ? row->findChild<QPushButton*>("connectionRowMenu") : menuButton);
+    });
+    for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        auto* openWithEnter = new QShortcut(QKeySequence(key), menuButton);
+        openWithEnter->setContext(Qt::WidgetShortcut);
+        connect(openWithEnter, &QShortcut::activated, menuButton, &QPushButton::click);
+    }
     // Status messages can gain and lose lines as a read progresses. Let the
     // expanded diagnostic contents scroll without moving the account actions.
     auto* diagnostics = new QScrollArea(detailCard);
@@ -412,9 +514,11 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     moreLayout->addWidget(accountProviderReconciliation_);
     accountMore_->hide();
     detailsLayout->addWidget(accountMore_, 1);
-    connect(more, &QPushButton::toggled, this, [this, more](bool open) {
+    connect(diagnoseAccount_, &QAction::toggled, this, [this](bool open) {
+        if (open) connectionDetailShown_ = true;
         accountMore_->setVisible(open);
-        more->setText(open ? tr("연결 진단 접기 ▴") : tr("연결 진단 ▾"));
+        diagnoseAccount_->setText(open ? tr("연결 진단 접기") : tr("연결 진단"));
+        syncConnectionLayout();
     });
     auto* balance = textLabel(tr("잔고 · 보유 자산 · 평가손익\n—  아직 조회하지 않았습니다"), detailCard, "balanceState");
     balance->setProperty("type", "muted");
@@ -422,7 +526,7 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     moreLayout->addStretch();
     diagnostics->setWidget(diagnosticContents);
 
-    auto* reconnect = button(tr("다시 연결"), "reconnectReadAccount", detailHeader);
+    auto* reconnect = button(tr("다시 조회"), "reconnectReadAccount", detailHeader);
     reconnect->setEnabled(false);
     refreshSelected_ = button(tr("이 계좌 다시 조회"), "refreshSelectedConnection", detailHeader);
     connect(refreshSelected_, &QPushButton::clicked, this, [this] {
@@ -449,38 +553,28 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
         readAction->addWidget(action, 0, 0);
     }
     statusRow->addLayout(readAction);
-    for (auto* action : {more, holdings}) {
-        action->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        statusRow->addWidget(action, 0, Qt::AlignVCenter);
-    }
-    const auto expandedWidth = more->fontMetrics().horizontalAdvance(tr("연결 진단 접기 ▴"));
-    const auto collapsedWidth = more->fontMetrics().horizontalAdvance(more->text());
-    more->setFixedWidth(qMax(expandedWidth, collapsedWidth) + 24);
+    holdings->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    statusRow->addWidget(holdings, 0, Qt::AlignVCenter);
     connect(holdings, &QPushButton::clicked, this, [this] { showConnectionAssets(selectedAccount().id); });
     accountActionScope_ = textLabel({}, detailCard, "connectionActionScope");
     accountActionScope_->setProperty("type", "muted");
     detailsLayout->addWidget(accountActionScope_);
-    auto* accountActions = new QHBoxLayout;
-    replaceAccount_ = button(tr("인증정보 교체"), "replaceCredentials", detailCard);
-    removeAccount_ = button(tr("연결 삭제"), "removeAccount", detailCard);
-    removeAccount_->setProperty("tone", "error");
-    accountActions->addWidget(replaceAccount_);
-    accountActions->addWidget(removeAccount_);
-    accountActions->addStretch();
-    // Key and removal actions sit under the status they act on.
-    detailsLayout->addLayout(accountActions);
     detailsLayout->addStretch();
     accountArea->addWidget(detailCard, 1);
     accountLayout->addLayout(accountArea, 1);
     for (auto* control : accountPanel_->findChildren<QPushButton*>())
-        applyCompactButton(control);
+        applyCompactButton(control, control->property("iconOnly").toBool());
     layout->addWidget(accountPanel_,1);
-    connect(replaceAccount_, &QPushButton::clicked, this, [this] { openAccountDialog(true); });
-    connect(removeAccount_, &QPushButton::clicked, this, &LocalWindow::removeSelectedAccount);
     connect(accountList_->selectionModel(), &QItemSelectionModel::currentChanged, this, [this] {
-        selectedConnectionId_.clear(); refreshSelection();
+        if (accountMenu_->isVisible()) accountMenu_->close();
+        diagnoseAccount_->setChecked(false);
+        selectedConnectionId_.clear();
+        refreshSelection();
     });
-    const auto showAccountDetail = [this] { connectionDetailShown_ = true; syncConnectionLayout(); };
+    const auto showAccountDetail = [this] {
+        connectionDetailShown_ = true;
+        syncConnectionLayout();
+    };
     connect(accountList_, &QListView::clicked, this, showAccountDetail);
     connect(accountList_, &QListView::activated, this, showAccountDetail);
     feedback_ = textLabel(QString(), central, "localFeedback");
@@ -515,6 +609,7 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     tray_=trayBackend?trayBackend:makeBackgroundTray(crosslineIcon(),displayName,this);
     if (tray_ && tray_->available()) {
         auto* menu = new QMenu(this);trayMenu_=menu;
+    applyLocalMenuStyle(menu);
         auto* show = menu->addAction(tr("%1 열기").arg(displayName));
         auto* mute = menu->addMenu(tr("알림 잠시 끄기"));
         auto* hour = mute->addAction(tr("1시간"));auto* today = mute->addAction(tr("오늘"));
@@ -547,6 +642,7 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     valuationPreferences_->load();
     connect(&vault_, &Vault::aboutToLock, this, [this] {
         portfolioAssetsDirty_=false;
+        accountMenu_->close();
         if(vaultGate_)vaultGate_->clearSensitiveInputs();
         clearExplorePrivate();
         chartPrivateBlocked_=true;
@@ -572,6 +668,11 @@ LocalWindow::LocalWindow(Vault& vault, AccountModel& accounts, QWidget* parent, 
     });
     connect(&vault_, &Vault::accountsChanged, this, &LocalWindow::refreshState);
     connect(&accounts_, &QAbstractItemModel::modelReset, this, &LocalWindow::refreshState);
+    connect(&accounts_, &QAbstractItemModel::dataChanged, this, [this] {
+        portfolioRevision_.clear();
+        refreshState();
+        if (portfolio_) refreshPortfolio();
+    });
     applyLocalTheme();
     refreshState();
 }
@@ -581,6 +682,10 @@ LocalWindow::~LocalWindow() {
     // destroyed. Hiding the chart synchronously clears its candle selection.
     if (chartWorkspace_) disconnect(chartWorkspace_, nullptr, this, nullptr);
     if (chartCandles_) disconnect(chartCandles_, nullptr, this, nullptr);
+    // The child view stops its stream in QWidget teardown, after LocalWindow
+    // members have gone away. Do not refresh private watchlists at that point.
+    if (chartTossStream_) disconnect(chartTossStream_, nullptr, this, nullptr);
+    if (studyStockSource_) disconnect(studyStockSource_, nullptr, this, nullptr);
     clearAssetShare();
     publicObservationsRefreshing_=true;rankingRefreshing_=true;
     // The owned transport can notify its catalogue while QWidget deletes children,
@@ -759,6 +864,13 @@ void LocalWindow::changeEvent(QEvent* event) {
 void LocalWindow::syncHeaderTabs() {
     auto* pages = findChild<QTabWidget*>("portfolioPages");
     if (!pages || !headerTabs_) return;
+    // The account, portfolio and report pages already present the vault
+    // action in context. Keep the global shortcut available without giving
+    // it the same emphasis as the page's main action.
+    const auto page=pages->currentWidget() ? pages->currentWidget()->objectName() : QString{};
+    const bool inContext=page=="connectionsPage" || page=="portfolioHome" || page=="reportPage";
+    for (auto* action : {createVault_,unlockVault_})
+        setActionRole(action,inContext?ActionRole::Secondary:ActionRole::Primary);
     auto* layout = headerTabs_->layout();
     auto buttons = headerTabs_->findChildren<QPushButton*>(QString(), Qt::FindDirectChildrenOnly);
     if (buttons.size() != pages->count()) {
@@ -782,8 +894,11 @@ void LocalWindow::syncHeaderTabs() {
         // At the minimum window width the theme switch also needs room.
         // Reduce only horizontal tab padding; keep every label and control.
         const bool compact=width()<ListDetailView::NarrowWidth;
-        if(buttons[i]->property("compactHeader").toBool()!=compact){
+        const bool tight=compact && buttons.size()>=6;
+        if(buttons[i]->property("compactHeader").toBool()!=compact ||
+           buttons[i]->property("tightHeader").toBool()!=tight){
             buttons[i]->setProperty("compactHeader",compact);
+            buttons[i]->setProperty("tightHeader",tight);
             buttons[i]->style()->unpolish(buttons[i]);
             buttons[i]->style()->polish(buttons[i]);
             buttons[i]->updateGeometry();

@@ -25,7 +25,9 @@ inline void applyCompactButton(QAbstractButton* button, bool iconOnly = false) {
         QAbstractButton:checked, QAbstractButton[primary="true"] {
             background: ${text}; color: ${bg}; font-weight: 600; }
         QAbstractButton:focus { border: 2px solid ${accent}; padding: 0 %2px; }
-        QAbstractButton[tone="error"]:enabled { color: ${danger}; }
+        QAbstractButton[primary="true"]:focus, QAbstractButton:checked:focus { border-color: ${primaryFocus}; }
+        QAbstractButton[tone="error"]:enabled, QAbstractButton[danger="true"]:enabled { color: ${danger}; }
+        QAbstractButton[busy="true"]:disabled { color: ${text2}; border: 1px dashed ${field}; }
         QAbstractButton:disabled { background: transparent; color: ${text3}; border: 1px dotted ${field}; }
         QToolButton[keefiCompactMenu="true"] { padding-right: 25px; }
         QToolButton[keefiCompactMenu="true"]:focus { padding-right: 24px; }
@@ -45,5 +47,14 @@ inline void applyCompactInput(QWidget* input, int height = CompactInputHeight) {
         QWidget[keefiCompactInput="true"][error="true"] { border-color: ${danger}; }
         QWidget[keefiCompactInput="true"]:disabled { color: ${text3}; border: 2px dotted ${field}; }
     )").arg(height - 4));
+}
+
+// A QPlainTextEdit beside such inputs. Its text begins where theirs does.
+inline void applyCompactText(QWidget* box) {
+    setThemeStyle(box, QStringLiteral(R"(
+        QPlainTextEdit { background: ${input}; color: ${text}; border: 2px solid ${field};
+            border-radius: 6px; padding: 2px 6px; }
+        QPlainTextEdit:focus { border-color: ${accent}; }
+    )"));
 }
 } // namespace keefi

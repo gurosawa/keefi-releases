@@ -163,6 +163,9 @@ QString operationName(Operation op) {
     switch (op) {
     case Operation::OrderList:return "주문 묶음 상태 조회";
     case Operation::EarnRead:return "Earn 원금·회수·보상 조회";
+    case Operation::FillHistory:return "체결 내역 조회";
+    case Operation::ReportIncome:return "리포트 수익·비용 조회";
+    case Operation::FundingHistory:return "펀딩비 조회";
     case Operation::FundFlowRead:return "입출금·지갑 이동 기록 조회";
     case Operation::Positions: return "선물 포지션"; case Operation::SymbolConfig: return "종목 증거금·레버리지 설정";
     case Operation::LeverageBrackets: return "증거금 구간"; case Operation::MarkPrice: return "표시가격·펀딩";

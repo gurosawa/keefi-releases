@@ -11,8 +11,10 @@
 using namespace keefi;
 namespace {
 constexpr qint64 Hour=3600000,End=1728000000000,Now=End+10000;
+// The catalogue notes the real time of its reply, and a list from the future is no list. A busy computer may need a while to get there.
+constexpr qint64 Lead=5000;
 qint64 sameCompletedHourNow(qint64 advanceMs){
-    auto now=QDateTime::currentMSecsSinceEpoch()+50;
+    auto now=QDateTime::currentMSecsSinceEpoch()+Lead;
     // Paired observations and cache reuse need one completed hour. Move only
     // near its end; the real catalogue remains within its five-minute freshness.
     if(now/Hour!=(now+advanceMs)/Hour)now=(now/Hour+1)*Hour+50;
@@ -108,7 +110,7 @@ private slots:
         now+=RankingFuturesFeed::FreshnessMs;QVERIFY(feed.observation("BTC").text.contains("지연"));feed.clear();QVERIFY(!feed.observation("BTC").available);
     }
     void feedStopsLateRepliesAndHonorsRetryAfter(){
-        Http catalogHttp,http;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+50;
+        Http catalogHttp,http;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+Lead;
         RankingFuturesFeed feed(&http,nullptr,[&]{return now;});feed.setCatalog(&catalog);feed.setTargets({"BTC","ETH"},RankingStudy::OpenInterest);
         catalogHttp.answer(catalogReply({"BTC","ETH"}));http.answer(catalogReply({"BTC","ETH"},true));now+=1000;feed.pump();QCOMPARE(http.sent.size(),2);
         HttpResult limited;limited.status=429;limited.headers.insert("Retry-After","120");http.answer(limited);
@@ -117,7 +119,7 @@ private slots:
         emit http.finished(late,interest("ETH",now));QCOMPARE(changes.size(),0);now+=200000;feed.pump();QCOMPARE(http.sent.size(),3);
     }
     void extremeRetryAfterCannotWrapDeadline(){
-        Http catalogHttp,http;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+50;
+        Http catalogHttp,http;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+Lead;
         RankingFuturesFeed feed(&http,nullptr,[&]{return now;});feed.setCatalog(&catalog);feed.setTargets({"BTC","ETH"},RankingStudy::OpenInterest);
         catalogHttp.answer(catalogReply({"BTC","ETH"}));http.answer(catalogReply({"BTC","ETH"},true));now+=1000;feed.pump();QCOMPARE(http.sent.size(),2);
         HttpResult limited;limited.status=429;limited.headers.insert("Retry-After",QByteArray::number(std::numeric_limits<qint64>::max()/1000));http.answer(limited);
@@ -136,7 +138,7 @@ private slots:
         feed.clear();feed.setTargets({bases.first()},RankingStudy::OpenInterest);now+=1000;feed.pump();QCOMPARE(http.sent.size(),21);QVERIFY(feed.observation(bases.first()).available);
     }
     void sharedPacerAndUnsupportedContractStayBounded(){
-        Http catalogHttp,a,b;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+50;
+        Http catalogHttp,a,b;ChartInstrumentCatalog catalog(&catalogHttp);qint64 now=QDateTime::currentMSecsSinceEpoch()+Lead;
         auto pacer=std::make_shared<ChartStudyRequestPacer>([&]{return now;});
         RankingFuturesFeed first(&a,nullptr,[&]{return now;}),second(&b,nullptr,[&]{return now;});
         first.setCatalog(&catalog);second.setCatalog(&catalog);first.setRequestPacer(pacer);second.setRequestPacer(pacer);

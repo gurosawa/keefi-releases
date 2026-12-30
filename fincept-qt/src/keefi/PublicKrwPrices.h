@@ -35,6 +35,7 @@ public:
     QList<AssetQuote> referenceQuotes()const;
 signals:
     void changed();
+    // An update can be older than an earlier one of the same market. Their original times tell which is newer.
     void completed(const QList<keefi::AssetQuote>& updates);
 private:
     struct Private;std::unique_ptr<Private> d_;

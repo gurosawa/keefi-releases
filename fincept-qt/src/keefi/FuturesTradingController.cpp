@@ -297,6 +297,9 @@ struct FuturesTradingController::Private {
         snapshot.data[job.op]=r.data;observed[job.op]=clock.elapsed();receivedWall[job.op]=QDateTime::currentMSecsSinceEpoch();quality[job.op]="조회 완료";completedReads.insert(job.op);
         if(job.op==Operation::Account)snapshot.balances=r.balances;
         if(job.op==Operation::Positions)snapshot.positions=r.positions;
+        // A new half of the balance never counts beside an older other half.
+        if(job.op==Operation::Account&&!completedReads.contains(Operation::Positions))observed.remove(Operation::Positions);
+        if(job.op==Operation::Positions&&!completedReads.contains(Operation::Account))observed.remove(Operation::Account);
         if(job.op==Operation::Quote)snapshot.quoteReceivedAtMs=QDateTime::currentMSecsSinceEpoch();
         if(job.op==Operation::ApiRestrictions||job.op==Operation::AccountConfig){
             const bool denied=snapshot.data.value(Operation::AccountConfig).value("canTrade")==QJsonValue(false)||
@@ -335,7 +338,7 @@ bool FuturesTradingController::selectAccount(const QString& id){
     stop();d_->adapter.reset();d_->account={};d_->catalog.clear();d_->catalogAt=-1;d_->symbol.clear();d_->limits={};d_->draft={};d_->halted=false;d_->reconnect=false;
     for(const auto& a:d_->vault.accounts())if(a.id==id)d_->account=a;
     if(d_->account.provider!="binance"||d_->account.market!="usdm_futures"||d_->account.environment!="live"){
-        d_->change("Binance USDⓈ-M 실전 연결만 지원합니다. 모의·테스트넷 연결은 지원이 끝났으니 계좌·연결에서 삭제해 주세요.");return false;}
+        d_->change("Binance USDⓈ-M 실전 연결만 지원합니다. 모의·테스트넷 연결은 지원이 끝났으니 내 계좌에서 삭제해 주세요.");return false;}
     d_->adapter=std::make_unique<BinanceUsdmAdapter>(d_->account);QString error;
     if(!d_->vault.withCredentials(id,[&](const CredentialSet& keys){const auto key=keys.find("api_key");if(key!=keys.end())
         d_->fingerprint=QString::fromLatin1(QCryptographicHash::hash(QByteArrayView(reinterpret_cast<const char*>(key->second.data()),key->second.size()),QCryptographicHash::Sha256).toHex());},&error)||d_->fingerprint.isEmpty()){
@@ -445,7 +448,8 @@ namespace keefi {
 AssetCapture FuturesTradingController::assetCapture() const {
     if(busy()||!accountCredentialsAvailable(d_->vault,d_->account.id)||!d_->observed.contains(Operation::Account)||!d_->observed.contains(Operation::Positions))return {};
     auto capture = captureExchangeAssets(d_->account,d_->fingerprint,d_->snapshot,d_->receivedWall.value(Operation::Account),
-        d_->receivedWall.value(Operation::History),d_->observed.contains(Operation::Account),!hasUnknown(),coverage(),d_->closed);
+        d_->receivedWall.value(Operation::History),d_->observed.contains(Operation::Account),!hasUnknown(),coverage(),d_->closed,
+        d_->receivedWall.value(Operation::Positions));
     if (!capture.snapshot.id.isEmpty()) {
         const AssetEvidence configurationEvidence{"Binance 공식 선물 계좌 설정",
             "https://fapi.binance.com/fapi/v1/accountConfig",

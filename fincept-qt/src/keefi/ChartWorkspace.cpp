@@ -215,11 +215,20 @@ void flatPanel(QWidget* panel) {
     panel->setAttribute(Qt::WA_StyledBackground, true);
     setThemeStyle(panel, QString("QWidget#%1{background:${bg};border:1px solid ${rule};border-radius:12px;}").arg(panel->objectName()));
 }
+// Layouts measuring the whole row and callers measuring one segment must
+// include the same minimum target, even for a short caption such as “1일”.
+class TimeframeButton final : public QPushButton {
+  public:
+    using QPushButton::QPushButton;
+    QSize sizeHint() const override { return QPushButton::sizeHint().expandedTo(minimumSize()); }
+};
+
 // The ▾ that opens the full interval list; a painted single-colour mark.
 class TimeframeListButton final : public QToolButton {
 public:
     explicit TimeframeListButton(QWidget* parent) : QToolButton(parent) {
         applyCompactButton(this, true);
+        setFixedSize(44, 44);
         bindThemePresentation(this, [this] { update(); });
     }
 protected:
@@ -667,6 +676,9 @@ ChartWorkspace::ChartWorkspace(MarketCandles* model, PortfolioController* portfo
     instrumentTools_=group("chartWorkspaceTitleHost");frequentTools_=group("chartToolbarFrequent");secondaryTools_=group("chartToolbarSecondary");
     auto* priceLayout=static_cast<QHBoxLayout*>(instrumentTools_->layout());
     auto* timeframeLayout=static_cast<QHBoxLayout*>(frequentTools_->layout());
+    // The timeframe targets fill the toolbar row. Adjacent compact controls
+    // keep their own height and remain vertically centred.
+    timeframeLayout->setContentsMargins(10, 0, 10, 0);
     auto* gridTools=static_cast<QHBoxLayout*>(secondaryTools_->layout());
     chartLayout->addWidget(toolbar_);
     currentPrice_ = new QLabel("—", chartPane_); currentPrice_->setObjectName("chartCurrentPrice");
@@ -701,11 +713,11 @@ ChartWorkspace::ChartWorkspace(MarketCandles* model, PortfolioController* portfo
     auto* timeframeRow = new QHBoxLayout(timeframeButtons); timeframeRow->setContentsMargins(0, 0, 0, 0); timeframeRow->setSpacing(2);
     auto* timeframeGroup = new QButtonGroup(timeframeButtons); timeframeGroup->setExclusive(true);
     for (int index = 0; index < timeframeSelector_->count(); ++index) {
-        auto* button = new QPushButton(timeframeSelector_->itemText(index), timeframeButtons);
+        auto* button = new TimeframeButton(timeframeSelector_->itemText(index), timeframeButtons);
         button->setObjectName(QStringLiteral("chartWorkspaceTimeframe_%1").arg(timeframeSelector_->itemData(index).toLongLong()));
         button->setCheckable(true); button->setAutoExclusive(true);
         button->setAccessibleName(tr("시간봉 %1").arg(timeframeSelector_->itemText(index)));
-        applySegmentedControlStyle(button, CompactButtonHeight);
+        applySegmentedControlStyle(button);
         timeframeGroup->addButton(button, index); timeframeRow->addWidget(button);
         connect(button, &QPushButton::toggled, timeframeSelector_, [this, index](bool selected) { if (selected) timeframeSelector_->setCurrentIndex(index); });
     }
@@ -760,25 +772,31 @@ ChartWorkspace::ChartWorkspace(MarketCandles* model, PortfolioController* portfo
     gridTools->addWidget(layoutButtons);
     auto* gridHelp=new QLabel(tr("칸 선택 → 목록에서 종목 변경 · 각 칸의 시간봉은 따로 유지해요"),chartPane_);gridHelp->setWordWrap(true);gridHelp->hide();chartLayout->addWidget(gridHelp);
     grid_=new ChartGridView(chartPane_);grid_->hide();
-    auto* syncButton=new LocalMenuButton(chartPane_);syncButton->setObjectName("chartSyncMenuButton");syncButton->setText(QStringLiteral("Sync Charts"));
-    syncButton->setAccessibleName(QStringLiteral("Sync Charts"));syncButton->setPopupMode(QToolButton::InstantPopup);syncButton->setEnabled(false);
+    auto* syncButton=new LocalMenuButton(chartPane_);syncButton->setObjectName("chartSyncMenuButton");syncButton->setText(tr("차트 동기화"));
+    syncButton->setAccessibleName(tr("차트 동기화"));syncButton->setPopupMode(QToolButton::InstantPopup);syncButton->setEnabled(false);
     syncButton->setToolTip(tr("2분할에서 쓸 수 있어요"));
     auto* syncMenu=new QMenu(syncButton);syncMenu->setObjectName("chartSyncMenu");applyLocalMenuStyle(syncMenu);syncButton->setMenu(syncMenu);syncButton->setCompact();gridTools->insertWidget(1,syncButton);syncTools_=syncButton;gridTools->addWidget(more);
-    const QList<QPair<ChartSyncOption,QString>> syncOptions{{ChartSyncOption::Symbol,QStringLiteral("Symbol")},{ChartSyncOption::Interval,QStringLiteral("Interval")},
-        {ChartSyncOption::Crosshair,QStringLiteral("Crosshair")},{ChartSyncOption::Time,QStringLiteral("Time")},{ChartSyncOption::DateRange,QStringLiteral("Date Range")}};
+    struct SyncOptionSpec { ChartSyncOption kind; const char* key; QString label; };
+    const QList<SyncOptionSpec> syncOptions{
+        {ChartSyncOption::Symbol,"Symbol",tr("종목")},
+        {ChartSyncOption::Interval,"Interval",tr("시간봉")},
+        {ChartSyncOption::Crosshair,"Crosshair",tr("십자선")},
+        {ChartSyncOption::Time,"Time",tr("시각")},
+        {ChartSyncOption::DateRange,"DateRange",tr("날짜 범위")},
+    };
     for(const auto& option:syncOptions){
-        auto* action=syncMenu->addAction(option.second);action->setObjectName("chartSync_"+option.second.simplified().remove(' '));
+        auto* action=syncMenu->addAction(option.label);action->setObjectName(QStringLiteral("chartSync_")+QLatin1String(option.key));
         action->setCheckable(true);action->setChecked(false);
-        if(option.first==ChartSyncOption::Time)action->setToolTip(tr("가로 이동 시 중심 UTC 시각을 맞추고 상대 확대율을 유지해요."));
-        if(option.first==ChartSyncOption::DateRange)action->setToolTip(tr("보이는 시작·끝 UTC 시각을 맞춰요. Time보다 우선해요."));
-        connect(action,&QAction::toggled,this,[this,kind=option.first](bool enabled){grid_->setSyncOption(kind,enabled);});
-        connect(grid_, &ChartGridView::syncSettingsChanged, action, [this, action, kind = option.first] {
+        if(option.kind==ChartSyncOption::Time)action->setToolTip(tr("가로 이동 시 중심 UTC 시각을 맞추고 상대 확대율을 유지해요."));
+        if(option.kind==ChartSyncOption::DateRange)action->setToolTip(tr("보이는 시작·끝 UTC 시각을 맞춰요. 시각보다 우선해요."));
+        connect(action,&QAction::toggled,this,[this,kind=option.kind](bool enabled){grid_->setSyncOption(kind,enabled);});
+        connect(grid_, &ChartGridView::syncSettingsChanged, action, [this, action, kind = option.kind] {
             const QSignalBlocker blocked(action);
             const auto settings = grid_->syncSettings();
             action->setChecked(settings.enabled(kind));
             if (kind == ChartSyncOption::Time) {
                 action->setText(settings.enabled(ChartSyncOption::Time) && settings.enabled(ChartSyncOption::DateRange)
-                    ? QStringLiteral("Time · Date Range 우선") : QStringLiteral("Time"));
+                    ? tr("시각 · 날짜 범위 우선") : tr("시각"));
             }
         });
     }
@@ -1310,6 +1328,14 @@ void ChartWorkspace::synchronizeChartSelection() {
 }
 void ChartWorkspace::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    // Preserve both the price plot and full-size navigation when the
+    // open-interest pane and the alert strip share a short viewport.
+    const bool compact = height() < 860;
+    layout()->setSpacing(compact ? 8 : 16);
+    const int edge = compact ? 4 : 8;
+    scroll_->widget()->layout()->setContentsMargins(8, edge, 8, edge);
+    const int inset = compact ? 8 : 16;
+    chartPane_->layout()->setContentsMargins(16, inset, 16, inset);
     layoutSidePanel();
     if (instrumentPanel_ && instrumentPanel_->isVisible()) positionInstrumentPanel();
     scheduleVisibleRows();

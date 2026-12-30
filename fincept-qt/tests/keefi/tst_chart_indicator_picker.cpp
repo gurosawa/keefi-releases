@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QColorDialog>
 #include <QDir>
 #include <QFile>
@@ -100,13 +101,13 @@ class ChartIndicatorPickerTest final : public QObject {
                 auto* eye=dialog->findChild<QPushButton*>("chartStudyVisible_"+id);QVERIFY(eye);
                 QTest::keyClick(tree,Qt::Key_Space);
                 QVERIFY2(preferences.enabled(id)&&preferences.visible(id),qPrintable(id));
-                QVERIFY2(item->text(5)!="Not calculated",qPrintable(id));
+                QVERIFY2(item->text(5)!="계산 안 함",qPrintable(id));
                 QTest::mouseClick(eye,Qt::LeftButton);
                 QVERIFY2(preferences.enabled(id)&&!preferences.visible(id)&&!eye->isChecked(),qPrintable(id));
                 QTest::mouseClick(eye,Qt::LeftButton);
                 QVERIFY2(preferences.enabled(id)&&preferences.visible(id)&&eye->isChecked(),qPrintable(id));
                 tree->setFocus();QTest::keyClick(tree,Qt::Key_Space);
-                QVERIFY2(!preferences.enabled(id)&&item->text(5)=="Not calculated",qPrintable(id));
+                QVERIFY2(!preferences.enabled(id)&&item->text(5)=="계산 안 함",qPrintable(id));
             }
             inspected=true;
         });
@@ -148,7 +149,7 @@ class ChartIndicatorPickerTest final : public QObject {
         auto* applied = view.findChild<QPushButton*>("chartStudyAppliedToggle");
         QVERIFY2(applied, "Applied studies need a compact, collapsed entry point on the chart");
         QVERIFY(applied->isVisible());
-        QVERIFY(applied->text().contains(QStringLiteral("Enabled 2")));
+        QVERIFY(applied->text().contains(QStringLiteral("적용 2개")));
         QVERIFY(!applied->isChecked());
         auto* cloud = view.findChild<QWidget*>("chartStudyChip_cloud");
         auto* pullback = view.findChild<QWidget*>("chartStudyChip_pullback");
@@ -224,10 +225,10 @@ class ChartIndicatorPickerTest final : public QObject {
             auto* tree = dialog->findChild<QTreeWidget*>("chartStudyPickerTree");
             QVERIFY(search && tree);
             QVERIFY(!dialog->findChild<QPlainTextEdit*>("chartStudyDetails"));
-            QCOMPARE(search->accessibleName(), QStringLiteral("Search indicators and concepts"));
+            QCOMPARE(search->accessibleName(), QStringLiteral("지표명과 개념 검색"));
             search->setText(QStringLiteral("ㅂㄹㅈ"));
             QCOMPARE(visibleStudies(tree), QStringList{"bb"});
-            QCOMPARE(search->placeholderText(), QStringLiteral("Search indicators, concepts or Korean initials"));
+            QCOMPARE(search->placeholderText(), QStringLiteral("지표명·개념·초성 검색"));
             QVERIFY(tree->currentItem());
             QCOMPARE(tree->currentItem()->data(0, Qt::UserRole).toString(), QString("bb"));
             QVERIFY(tree->currentItem()->data(0, Qt::UserRole + 1).toString().contains(QStringLiteral("초성")));
@@ -301,7 +302,7 @@ class ChartIndicatorPickerTest final : public QObject {
             search->setText(QStringLiteral("펀딩"));
             QVERIFY(visibleStudies(tree).isEmpty());
             QVERIFY(empty->isVisible());
-            QCOMPARE(empty->text(), QStringLiteral("No indicators match these filters."));
+            QCOMPARE(empty->text(), QStringLiteral("조건에 맞는 지표가 없어요. 검색어나 분류를 바꿔 보세요."));
             QCOMPARE(preferences.publicState(), saved);
             inspected = true;
         });
@@ -501,8 +502,16 @@ class ChartIndicatorPickerTest final : public QObject {
             QVERIFY2(scope && category && search && tree && visible,
                      "The picker needs all/enabled filtering, categories, and independent row controls");
             QVERIFY(!dialog->findChild<QPlainTextEdit*>("chartStudyDetails"));
-            QCOMPARE(scope->tabText(0), QStringLiteral("All"));
-            QCOMPARE(scope->tabText(1), QStringLiteral("Enabled"));
+            QCOMPARE(scope->tabText(0), QStringLiteral("전체"));
+            QCOMPARE(scope->tabText(1), QStringLiteral("적용 중"));
+            QCOMPARE(scope->tabText(2), QStringLiteral("즐겨찾기"));
+            QCOMPARE(tree->headerItem()->text(2), QStringLiteral("적용"));
+            QCOMPARE(tree->headerItem()->text(3), QStringLiteral("차트"));
+            QCOMPARE(tree->headerItem()->text(5), QStringLiteral("자료"));
+            QCOMPARE(tree->headerItem()->text(6), QStringLiteral("설정"));
+            QCOMPARE(tree->headerItem()->toolTip(4), QStringLiteral("즐겨찾기"));
+            QVERIFY(tree->accessibleName().contains(QStringLiteral("Enter")));
+            QCOMPARE(category->itemText(category->findData("all")), QStringLiteral("전체 분류"));
             QTRY_VERIFY(search->hasFocus());
             QTest::keyClicks(search, "RSI");
             QCOMPARE(visibleStudies(tree), QStringList{"rsi"});
@@ -522,8 +531,8 @@ class ChartIndicatorPickerTest final : public QObject {
             QVERIFY(preferences.enabled("rsi"));
             QCOMPARE(tree->currentItem()->checkState(0),Qt::Checked); QVERIFY(visible->isChecked());
             QCOMPARE(tree->currentItem()->text(0),QStringLiteral("RSI"));
-            QCOMPARE(tree->currentItem()->text(2),QStringLiteral("✓ On"));
-            QCOMPARE(tree->currentItem()->text(5),QStringLiteral("Needs data"));
+            QCOMPARE(tree->currentItem()->text(2),QStringLiteral("✓ 켜짐"));
+            QCOMPARE(tree->currentItem()->text(5),QStringLiteral("자료 대기"));
             scope->setCurrentIndex(1);
             QCOMPARE(visibleStudies(tree), QStringList{"rsi"});
             QTest::mouseClick(visible, Qt::LeftButton);
@@ -581,10 +590,10 @@ class ChartIndicatorPickerTest final : public QObject {
             auto* dialog=view.findChild<QDialog*>("chartStudyPickerDialog");QVERIFY(dialog);const auto close=qScopeGuard([&]{dialog->reject();});
             auto* search=dialog->findChild<QLineEdit*>("chartStudySearch");auto* tree=dialog->findChild<QTreeWidget*>("chartStudyPickerTree");QVERIFY(search&&tree);
             search->setText(QStringLiteral("ㅂㄹㅈ"));QCOMPARE(visibleStudies(tree),QStringList{"bb"});
-            auto* row=tree->currentItem();QVERIFY(row);QCOMPARE(row->text(0),QStringLiteral("Bollinger Bands"));QCOMPARE(row->text(2),QStringLiteral("− Off"));
+            auto* row=tree->currentItem();QVERIFY(row);QCOMPARE(row->text(0),QStringLiteral("Bollinger Bands"));QCOMPARE(row->text(2),QStringLiteral("− 꺼짐"));
             auto* info=dialog->findChild<QPushButton*>("chartStudyInfo_bb");auto* visible=dialog->findChild<QPushButton*>("chartStudyVisible_bb");auto* favorite=dialog->findChild<QPushButton*>("chartStudyFavorite_bb");QVERIFY(info&&visible&&favorite);
-            QCOMPARE(visible->text(),QStringLiteral("Hidden"));QVERIFY(!visible->isChecked());QVERIFY(!visible->icon().isNull());
-            QCOMPARE(row->text(5),QStringLiteral("Not calculated"));
+            QCOMPARE(visible->text(),QStringLiteral("숨김"));QVERIFY(!visible->isChecked());QVERIFY(!visible->icon().isNull());
+            QCOMPARE(row->text(5),QStringLiteral("계산 안 함"));
             const auto saved=preferences.publicState();const auto ids=visibleStudies(tree);
             QHelpEvent hover(QEvent::ToolTip,info->rect().center(),info->mapToGlobal(info->rect().center()));
             QApplication::sendEvent(info,&hover);QCOMPARE(QToolTip::text(),chartStudyHelp("bb")->brief);QToolTip::hideText();
@@ -598,15 +607,22 @@ class ChartIndicatorPickerTest final : public QObject {
                     QVERIFY(help->height() <= 480);
                     auto* scroll = help->findChild<QScrollArea*>("chartStudyHelpScroll");
                     auto* expand = help->findChild<QPushButton*>("chartStudyHelpDetails");
-                    QVERIFY(scroll && expand);
+                    auto* helpButtons = help->findChild<QDialogButtonBox*>();
+                    QVERIFY(scroll && expand && helpButtons);
+                    auto* helpClose = helpButtons->button(QDialogButtonBox::Close);
+                    QVERIFY(helpClose);
+                    QCOMPARE(helpClose->text(), QStringLiteral("닫기"));
+                    QVERIFY(!helpClose->autoDefault() && !helpClose->isDefault());
+                    QCOMPARE(helpClose->focusPolicy(), Qt::StrongFocus);
+                    QVERIFY(!expand->autoDefault() && !expand->isDefault());
                     QCOMPARE(expand->height(), 28);
                     QVERIFY(expand->text().startsWith(QStringLiteral("▸")));
-                    QCOMPARE(expand->text(),QStringLiteral("▸ Sources && Calculation"));
-                    QCOMPARE(expand->accessibleName(),QStringLiteral("Sources & Calculation"));
+                    QCOMPARE(expand->text(),QStringLiteral("▸ 출처와 계산 방법"));
+                    QCOMPARE(expand->accessibleName(),QStringLiteral("출처와 계산 방법"));
                     expand->click();
                     QVERIFY(expand->text().startsWith(QStringLiteral("▾")));
-                    QCOMPARE(expand->text(),QStringLiteral("▾ Sources && Calculation"));
-                    QCOMPARE(expand->accessibleName(),QStringLiteral("Sources & Calculation"));
+                    QCOMPARE(expand->text(),QStringLiteral("▾ 출처와 계산 방법"));
+                    QCOMPARE(expand->accessibleName(),QStringLiteral("출처와 계산 방법"));
                     QTRY_VERIFY(scroll->verticalScrollBar()->maximum() > 0);
                     auto* brief=help->findChild<QLabel*>("chartStudyHelp_brief");QVERIFY(brief);QCOMPARE(brief->text(),chartStudyHelp("bb")->brief);
                     QTest::keyClick(help,Qt::Key_Escape);explained=true;
@@ -617,15 +633,15 @@ class ChartIndicatorPickerTest final : public QObject {
             }
             // Visibility can change while Apply is Off, without enabling the row.
             const auto hiddenIcon=visible->icon().cacheKey();QTest::mouseClick(visible,Qt::LeftButton);
-            QVERIFY(preferences.visible("bb"));QVERIFY(!preferences.enabled("bb"));QCOMPARE(row->checkState(0),Qt::Unchecked);QCOMPARE(row->text(2),QStringLiteral("− Off"));
-            QCOMPARE(visible->text(),QStringLiteral("Visible"));QVERIFY(hiddenIcon!=visible->icon().cacheKey());
+            QVERIFY(preferences.visible("bb"));QVERIFY(!preferences.enabled("bb"));QCOMPARE(row->checkState(0),Qt::Unchecked);QCOMPARE(row->text(2),QStringLiteral("− 꺼짐"));
+            QCOMPARE(visible->text(),QStringLiteral("표시"));QVERIFY(hiddenIcon!=visible->icon().cacheKey());
             auto* visibilityAx=QAccessible::queryAccessibleInterface(visible);QVERIFY(visibilityAx);QVERIFY(visibilityAx->state().checkable);QVERIFY(visibilityAx->state().checked);
             QTest::keyClick(visible,Qt::Key_Space);QVERIFY(!preferences.visible("bb"));QVERIFY(!preferences.enabled("bb"));
             QTest::keyClick(favorite,Qt::Key_Return);QVERIFY(preferences.favorite("bb"));QVERIFY(!preferences.enabled("bb"));QVERIFY(!preferences.visible("bb"));
             auto* favoriteAx=QAccessible::queryAccessibleInterface(favorite);QVERIFY(favoriteAx);QVERIFY(favoriteAx->state().checkable);QVERIFY(favoriteAx->state().checked);QVERIFY(!visibilityAx->state().checked);
             tree->setFocus();QTest::keyClick(tree,Qt::Key_Return);
-            QVERIFY(preferences.enabled("bb"));QVERIFY(!preferences.visible("bb"));QCOMPARE(row->text(2),QStringLiteral("✓ On"));QCOMPARE(row->text(5),QStringLiteral("Needs data"));
-            QVERIFY(row->data(0,Qt::AccessibleTextRole).toString().contains("On"));QVERIFY(row->data(0,Qt::AccessibleTextRole).toString().contains("Hidden"));
+            QVERIFY(preferences.enabled("bb"));QVERIFY(!preferences.visible("bb"));QCOMPARE(row->text(2),QStringLiteral("✓ 켜짐"));QCOMPARE(row->text(5),QStringLiteral("자료 대기"));
+            QVERIFY(row->data(0,Qt::AccessibleTextRole).toString().contains("켜짐"));QVERIFY(row->data(0,Qt::AccessibleTextRole).toString().contains("숨김"));
             inspected=true;
         });picker->click();QVERIFY(inspected);
     }
@@ -669,10 +685,10 @@ class ChartIndicatorPickerTest final : public QObject {
             auto* visible=qobject_cast<QPushButton*>(tree->itemWidget(row,3));
             QVERIFY(visible);
             QVERIFY(visible->isEnabled()&&visible->isChecked());
-            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands Visible"));
+            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands 표시"));
 
             const auto caption=KeefiFonts::font(FontRole::Caption12);
-            QCOMPARE(row->text(5),QStringLiteral("Not calculated"));
+            QCOMPARE(row->text(5),QStringLiteral("계산 안 함"));
             const int dataWidth=tree->columnWidth(5);
             const auto verifyData=[&] {
                 QCOMPARE(row->font(5),caption);
@@ -690,10 +706,10 @@ class ChartIndicatorPickerTest final : public QObject {
 
             preferences.setEnabled("bb",true);
             QCoreApplication::processEvents();
-            QCOMPARE(row->text(5),QStringLiteral("Needs data"));
+            QCOMPARE(row->text(5),QStringLiteral("자료 대기"));
             const auto waitingFill=colorInsideButton();
             QVERIFY(visible->isEnabled()&&visible->isChecked());
-            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands Visible"));
+            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands 표시"));
             const auto verifyCenters=[&] {
                 const auto rowRect=tree->visualItemRect(row);
                 const auto image=tree->viewport()->grab().toImage();
@@ -728,7 +744,7 @@ class ChartIndicatorPickerTest final : public QObject {
             QVERIFY(colorInsideButton()!=themeColors().text);
             QTest::mouseClick(visible,Qt::LeftButton);
             QVERIFY(!preferences.visible("bb")&&!preferences.enabled("bb"));
-            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands Hidden"));
+            QCOMPARE(visible->accessibleName(),QStringLiteral("Bollinger Bands 숨김"));
             inspected=true;
         });
         auto* picker=view.findChild<QPushButton*>("chartStudyPicker");
@@ -793,9 +809,9 @@ class ChartIndicatorPickerTest final : public QObject {
                 dialogId = QAccessible::uniqueId(root);
                 // Start at the dialog, as native AX does. Querying a button's
                 // interface directly would hide a disconnected item-widget tree.
-                const auto information = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands Information"));
-                const auto visibility = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands Visible"));
-                const auto favorites = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands Add to Favorites"));
+                const auto information = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands 정보 보기"));
+                const auto visibility = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands 표시"));
+                const auto favorites = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands 즐겨찾기에 추가"));
                 QCOMPARE(information.size(), 1);
                 QCOMPARE(visibility.size(), 1);
                 QCOMPARE(favorites.size(), 1);
@@ -821,14 +837,14 @@ class ChartIndicatorPickerTest final : public QObject {
                 }
                 infoId = QAccessible::uniqueId(info);
                 emit view.studiesChanged();
-                const auto refreshedInformation = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands Information"));
+                const auto refreshedInformation = accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands 정보 보기"));
                 QCOMPARE(refreshedInformation.size(), 1);
                 QCOMPARE(QAccessible::uniqueId(refreshedInformation.front()), infoId);
                 visible->actionInterface()->doAction(QAccessibleActionInterface::pressAction());
                 QTRY_VERIFY(!preferences.visible("bb"));
                 QVERIFY(!preferences.enabled("bb"));
                 QVERIFY(!visible->state().checked);
-                QCOMPARE(visible->text(QAccessible::Name), QStringLiteral("Bollinger Bands Hidden"));
+                QCOMPARE(visible->text(QAccessible::Name), QStringLiteral("Bollinger Bands 숨김"));
                 favorite->actionInterface()->doAction(QAccessibleActionInterface::toggleAction());
                 QTRY_VERIFY(preferences.favorite("bb"));
                 QVERIFY(!preferences.enabled("bb"));
@@ -858,7 +874,7 @@ class ChartIndicatorPickerTest final : public QObject {
                     helpWatcher.stop();
                     const auto closeHelp = qScopeGuard([&] { help->reject(); });
                     returnedBeforeHelp = actionReturned;
-                    QCOMPARE(help->windowTitle(), QStringLiteral("Bollinger Bands · Information"));
+                    QCOMPARE(help->windowTitle(), QStringLiteral("Bollinger Bands · 정보"));
                     QTest::keyClick(help, Qt::Key_Escape);
                     explained = true;
                 });
@@ -876,8 +892,8 @@ class ChartIndicatorPickerTest final : public QObject {
                 QCOMPARE(visibleStudies(tree), QStringList{"bb"});
                 search->setText(QStringLiteral("많이 올랐나"));
                 QCoreApplication::processEvents();
-                QVERIFY(accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands Information")).isEmpty());
-                QCOMPARE(accessibleNamedDescendants(root, QStringLiteral("RSI Information")).size(), 1);
+                QVERIFY(accessibleNamedDescendants(root, QStringLiteral("Bollinger Bands 정보 보기")).isEmpty());
+                QCOMPARE(accessibleNamedDescendants(root, QStringLiteral("RSI 정보 보기")).size(), 1);
                 QCOMPARE(preferences.publicState(), saved);
                 search->clear();
                 tree->scrollToBottom();
@@ -956,7 +972,7 @@ class ChartIndicatorPickerTest final : public QObject {
                 auto* visible=tree->findChild<QPushButton*>("chartStudyVisible_bb");QVERIFY(visible);
                 QVERIFY(visible->fontMetrics().horizontalAdvance(visible->text())+visible->iconSize().width()+12<=visible->width());
                 QVERIFY(tree->header()->sectionViewportPosition(5)+tree->columnWidth(5)<=tree->viewport()->width());
-                QCOMPARE(row->text(2),QStringLiteral("✓ On"));QCOMPARE(row->text(5),QStringLiteral("Needs data"));
+                QCOMPARE(row->text(2),QStringLiteral("✓ 켜짐"));QCOMPARE(row->text(5),QStringLiteral("자료 대기"));
                 search->clear();QCoreApplication::processEvents();
                 if(pixels==24)saveReview(dialog,"offscreen-picker-"+theme+"-640px-24px-list.png");
             }
@@ -1008,8 +1024,8 @@ class ChartIndicatorPickerTest final : public QObject {
                         auto* period=settings->findChild<QSpinBox*>(QString("chartMaPeriod_%1").arg(i));
                         auto* kind=settings->findChild<QComboBox*>(QString("chartMaKind_%1").arg(i));QVERIFY(period&&kind);
                         auto* editor=period->findChild<QLineEdit*>();QVERIFY(editor);
-                        QCOMPARE(kind->accessibleName(),QString("Moving Average %1 Type").arg(i+1));
-                        const auto description=QString("Moving Average %1 Type; SMA, EMA or WMA").arg(i+1);
+                        QCOMPARE(kind->accessibleName(),QString("이동평균선 %1 종류").arg(i+1));
+                        const auto description=QString("이동평균선 %1 종류 · SMA, EMA, WMA 중 선택").arg(i+1);
                         QCOMPARE(kind->accessibleDescription(),description);QCOMPARE(kind->currentText(),QStringLiteral("EMA"));
                         int matches=0;QSet<QAccessible::Id> visited;QList<QAccessibleInterface*> pending{accessibleSettings};
                         while(!pending.isEmpty()&&visited.size()<4096){auto* node=pending.takeLast();if(!node||!node->isValid())continue;
@@ -1051,30 +1067,70 @@ class ChartIndicatorPickerTest final : public QObject {
         QTimer::singleShot(0,&view,[&]{
             auto* picker=view.findChild<QDialog*>("chartStudyPickerDialog");QVERIFY(picker);
             const auto closePicker=qScopeGuard([&]{picker->reject();});
+            auto* pickerButtons=picker->findChild<QDialogButtonBox*>();QVERIFY(pickerButtons);
+            auto* pickerClose=pickerButtons->button(QDialogButtonBox::Close);QVERIFY(pickerClose);
+            QCOMPARE(pickerClose->text(),QStringLiteral("닫기"));
+            QVERIFY(!pickerClose->property("primary").toBool()&&!pickerClose->autoDefault()&&!pickerClose->isDefault());
+            QCOMPARE(pickerClose->focusPolicy(),Qt::StrongFocus);
             auto* search=picker->findChild<QLineEdit*>("chartStudySearch");QVERIFY(search);
             search->setText("MACD");auto* open=picker->findChild<QPushButton*>("chartStudySettings_macd");QVERIFY(open&&open->isVisible());
             QTimer::singleShot(0,picker,[&]{
                 auto* edit=picker->findChild<QDialog*>("chartStudySettingsDialog_macd");QVERIFY(edit);
                 const auto closeEdit=qScopeGuard([&]{if(edit->isVisible())edit->reject();});
+                QCOMPARE(edit->windowTitle(),QStringLiteral("MACD · 설정"));
                 auto* slow=edit->findChild<QSpinBox*>("chartStudyInput_macdSlow");
                 auto* signal=edit->findChild<QSpinBox*>("chartStudyInput_macdSignal");
-                auto* save=edit->findChild<QPushButton*>("chartStudySave");QVERIFY(slow&&signal&&save);
-                slow->setValue(10);QVERIFY(!save->isEnabled());slow->setValue(120);
-                signal->setValue(82);QVERIFY(!save->isEnabled());signal->setValue(81);QVERIFY(save->isEnabled());
+                auto* error=edit->findChild<QLabel*>("chartStudyError");
+                auto* buttons=edit->findChild<QDialogButtonBox*>();
+                auto* save=edit->findChild<QPushButton*>("chartStudySave");
+                auto* reset=edit->findChild<QPushButton*>("chartStudyReset");
+                QVERIFY(slow&&signal&&error&&buttons&&save&&reset);
+                auto* cancel=buttons->button(QDialogButtonBox::Cancel);QVERIFY(cancel);
+                QCOMPARE(save->text(),QStringLiteral("저장"));
+                QCOMPARE(cancel->text(),QStringLiteral("취소"));
+                QCOMPARE(reset->text(),QStringLiteral("기본값 복원"));
+                QVERIFY(save->property("primary").toBool()&&!save->property("danger").toBool());
+                QVERIFY(save->isDefault()&&!save->autoDefault()&&save->focusPolicy()==Qt::StrongFocus);
+                QVERIFY(!cancel->property("primary").toBool()&&!cancel->isDefault()&&!cancel->autoDefault()&&cancel->focusPolicy()==Qt::StrongFocus);
+                QVERIFY(!reset->property("primary").toBool()&&!reset->isDefault()&&!reset->autoDefault()&&reset->focusPolicy()==Qt::StrongFocus);
+                slow->setValue(10);QVERIFY(!save->isEnabled());QVERIFY(error->isVisible()&&error->text().contains(QStringLiteral("빠른 EMA")));QVERIFY(slow->property("error").toBool());slow->setValue(120);
+                signal->setValue(82);QVERIFY(!save->isEnabled());QVERIFY(error->isVisible()&&error->text().contains(QStringLiteral("201")));QVERIFY(signal->property("error").toBool());
+                signal->setValue(81);QVERIFY(save->isEnabled());QVERIFY(!error->isVisible());QVERIFY(!signal->property("error").toBool());
                 auto* color=edit->findChild<QPushButton*>("chartStudyColor_macdSignal");QVERIFY(color&&color->isVisible());
+                QCOMPARE(color->text(),QStringLiteral("테마 기본"));
+                QVERIFY(!color->property("primary").toBool()&&!color->autoDefault()&&!color->isDefault());
                 QTimer::singleShot(0,edit,[&]{auto* chooser=edit->findChild<QColorDialog*>("chartStudyColorDialog");
-                    QVERIFY(chooser);chooser->setCurrentColor(QColor("#123456"));chooser->accept();});
+                    QVERIFY(chooser);
+                    if(auto* box=chooser->findChild<QDialogButtonBox*>()){
+                        auto* ok=box->button(QDialogButtonBox::Ok);
+                        auto* chooserCancel=box->button(QDialogButtonBox::Cancel);
+                        QVERIFY(ok&&chooserCancel);
+                        QCOMPARE(ok->text(),QStringLiteral("확인"));
+                        QVERIFY(ok->property("primary").toBool()&&ok->isDefault()&&!ok->autoDefault());
+                        QCOMPARE(chooserCancel->text(),QStringLiteral("취소"));
+                        QVERIFY(!chooserCancel->property("primary").toBool()&&!chooserCancel->isDefault()&&!chooserCancel->autoDefault());
+                    }
+                    chooser->setCurrentColor(QColor("#123456"));chooser->accept();});
                 color->click();QCOMPARE(color->text(),QStringLiteral("#123456"));save->click();
             });
             open->click();QCOMPARE(prefs.studySettings().macdSignal,81);QCOMPARE(prefs.lineColor("macdSignal",{}),QColor("#123456"));
             QVERIFY(!prefs.enabled("macd"));
             QTimer::singleShot(0,picker,[&]{
                 auto* edit=picker->findChild<QDialog*>("chartStudySettingsDialog_macd");QVERIFY(edit);
-                auto* reset=edit->findChild<QPushButton*>("chartStudyReset");QVERIFY(reset);reset->click();
+                auto* reset=edit->findChild<QPushButton*>("chartStudyReset");
+                auto* save=edit->findChild<QPushButton*>("chartStudySave");
+                auto* buttons=edit->findChild<QDialogButtonBox*>();
+                auto* color=edit->findChild<QPushButton*>("chartStudyColor_macdSignal");
+                QVERIFY(reset&&save&&buttons&&color);
+                auto* cancel=buttons->button(QDialogButtonBox::Cancel);QVERIFY(cancel);
+                reset->setFocus();QTest::keyClick(reset,Qt::Key_Return);
                 QCOMPARE(edit->findChild<QSpinBox*>("chartStudyInput_macdSignal")->value(),9);
-                edit->reject();
+                QCOMPARE(color->text(),QStringLiteral("테마 기본"));
+                QVERIFY(save->isDefault());
+                cancel->setFocus();QTest::keyClick(cancel,Qt::Key_Return);
+                QVERIFY(!edit->isVisible());
             });
-            open->click();QCOMPARE(prefs.studySettings().macdSignal,81);completed=true;
+            open->click();QCOMPARE(prefs.studySettings().macdSignal,81);QCOMPARE(prefs.lineColor("macdSignal",{}),QColor("#123456"));completed=true;
         });
         view.findChild<QPushButton*>("chartStudyPicker")->click();QVERIFY(completed);
     }
@@ -1099,11 +1155,26 @@ class ChartIndicatorPickerTest final : public QObject {
             QTimer::singleShot(0, dialog, [&] {
                 auto* settings = dialog->findChild<QDialog*>("chartStudyMaSettingsDialog");
                 QVERIFY(settings);
-                const auto closeSettings = qScopeGuard([&] { settings->reject(); });
+                const auto closeSettings = qScopeGuard([&] { if (settings->isVisible()) settings->reject(); });
+                QCOMPARE(settings->windowTitle(), QStringLiteral("Moving Averages · 설정"));
+                auto* buttons = settings->findChild<QDialogButtonBox*>();
                 auto* save = settings->findChild<QPushButton*>("chartMaApply");
+                auto* reset = settings->findChild<QPushButton*>("chartMaReset");
+                auto* color = settings->findChild<QPushButton*>("chartStudyColor_ma1");
                 auto* first = settings->findChild<QSpinBox*>("chartMaPeriod_0");
                 auto* second = settings->findChild<QSpinBox*>("chartMaPeriod_1");
-                QVERIFY(save && first && second);
+                QVERIFY(buttons && save && reset && color && first && second);
+                auto* cancel = buttons->button(QDialogButtonBox::Cancel);
+                QVERIFY(cancel);
+                QCOMPARE(save->text(), QStringLiteral("저장"));
+                QCOMPARE(cancel->text(), QStringLiteral("취소"));
+                QCOMPARE(reset->text(), QStringLiteral("기본값 복원"));
+                QCOMPARE(color->text(), QStringLiteral("테마 기본"));
+                QVERIFY(save->property("primary").toBool() && !save->property("danger").toBool());
+                QVERIFY(save->isDefault() && !save->autoDefault() && save->focusPolicy() == Qt::StrongFocus);
+                QVERIFY(!cancel->property("primary").toBool() && !cancel->isDefault() && !cancel->autoDefault() && cancel->focusPolicy() == Qt::StrongFocus);
+                QVERIFY(!reset->property("primary").toBool() && !reset->isDefault() && !reset->autoDefault() && reset->focusPolicy() == Qt::StrongFocus);
+                QVERIFY(!color->property("primary").toBool() && !color->isDefault() && !color->autoDefault() && color->focusPolicy() == Qt::StrongFocus);
                 auto* editor = first->findChild<QLineEdit*>();
                 auto* otherEditor = second->findChild<QLineEdit*>();
                 QVERIFY(editor && otherEditor);
@@ -1113,6 +1184,9 @@ class ChartIndicatorPickerTest final : public QObject {
                 QTest::keyClick(editor, Qt::Key_Backspace);
                 QCOMPARE(editor->text(), QString());
                 QVERIFY(!save->isEnabled());
+                QVERIFY(save->property("primary").toBool());
+                QTest::keyClick(editor, Qt::Key_Return);
+                QVERIFY(settings->isVisible());
                 auto* message = settings->findChild<QLabel*>("chartMaLengthError_0");
                 QVERIFY(message && message->isVisible());
                 QCOMPARE(message->text(), QStringLiteral("2~200 사이 숫자를 넣어 주세요"));
@@ -1128,6 +1202,9 @@ class ChartIndicatorPickerTest final : public QObject {
                 otherEditor->setFocus();
                 QTest::keyClicks(otherEditor, "100");
                 QVERIFY(save->isEnabled());
+                cancel->setFocus();
+                QTest::keyClick(cancel, Qt::Key_Return);
+                QVERIFY(!settings->isVisible());
                 checked = true;
             });
             settingsButton->click();

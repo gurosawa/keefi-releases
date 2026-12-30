@@ -1,4 +1,8 @@
 #include "keefi/LocalWindow.h"
+#include "keefi/ActionControls.h"
+#include "keefi/CompactControls.h"
+#include "keefi/DialogSizing.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/ReleaseUpdater.h"
 #include "keefi/LocalWindowHelpers_p.h"
 #include "keefi/ProfileSettings.h"
@@ -19,8 +23,11 @@
 #include <QDialog>
 #include <QFrame>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeySequence>
+#include <QScreen>
+#include <QShortcut>
 #include <QLabel>
 #include <QSettings>
 #include "keefi/MovementColorPolicy.h"
@@ -116,15 +123,48 @@ void LocalWindow::showTrustProcess() {
     auto* layout = new QVBoxLayout(popup);
     layout->setContentsMargins(16, 14, 16, 14);
     layout->setSpacing(10);
+    const auto* display = trustPill_->screen() ? trustPill_->screen() : QGuiApplication::primaryScreen();
+    const auto screen = (display ? display->availableGeometry() : geometry()).adjusted(8, 8, -8, -8);
+    const int popupWidth = qMin(qMin(width() - 24, 720), screen.width());
+    popup->setFixedWidth(popupWidth);
+    auto* header = new QHBoxLayout;
     auto* title = textLabel(tr("숫자가 만들어진 과정"), popup);
     title->setProperty("type", "section");
-    layout->addWidget(title);
-    auto* grid = new QGridLayout;
+    popup->setAccessibleName(title->text());
+    header->addWidget(title, 1);
+    auto* close = button(tr("닫기"), "closeTrustProcess", popup);
+    applyCompactButton(close);
+    header->addWidget(close);
+    layout->addLayout(header);
+    const auto dismiss = [this, popup] {
+        popup->close();
+        if (trustPill_->isVisible()) {
+            activateWindow();
+            trustPill_->setFocus(Qt::OtherFocusReason);
+        }
+    };
+    connect(close, &QPushButton::clicked, popup, dismiss);
+    auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), popup);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, popup, dismiss);
+    auto* scroll = new QScrollArea(popup);
+    scroll->setObjectName("trustRows");
+    scroll->setAccessibleName(tr("계좌별 잔고 조회와 가격 평가"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidgetResizable(true);
+    auto* rows = new QWidget(scroll);
+    auto* grid = new QGridLayout(rows);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setColumnStretch(0, 3);
+    grid->setColumnStretch(1, 3);
+    grid->setColumnStretch(2, 3);
+    grid->setColumnStretch(3, 2);
     grid->setHorizontalSpacing(14);
     grid->setVerticalSpacing(6);
     const QStringList heads{tr("연결"), tr("① 잔고 조회"), tr("② 가격 평가"), tr("③ 합계")};
     for (int column = 0; column < heads.size(); ++column) {
-        auto* head = textLabel(heads[column], popup);
+        auto* head = textLabel(heads[column], rows);
         head->setProperty("type", "muted");
         grid->addWidget(head, 0, column);
     }
@@ -148,22 +188,34 @@ void LocalWindow::showTrustProcess() {
         const QString total = !done ? tr("– 제외") : reference || unvalued ? tr("일부 포함") : tr("✓ 포함");
         const QStringList cells{c.account.alias + " · " + displayChoice(c.account.market), balance, pricing, total};
         for (int column = 0; column < cells.size(); ++column) {
-            auto* cell = textLabel(cells[column], popup);
-            cell->setWordWrap(false);
+            auto* cell = textLabel(cells[column], rows);
+            cell->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            if (column == 0) {
+                cell->setObjectName("trustAccountName");
+                cell->setAccessibleName(cells[column]);
+                cell->setToolTip(plainToolTip(cells[column]));
+                const int accountWidth = qMax(68, (popupWidth - 100) * 3 / 11);
+                cell->setText(cell->fontMetrics().elidedText(cells[column], Qt::ElideMiddle, accountWidth));
+            }
             if (column && cells[column].startsWith("×")) cell->setProperty("tone", "error");
             else if (column && cells[column].startsWith("!")) cell->setProperty("tone", "warning");
             grid->addWidget(cell, row, column);
         }
         ++row;
     }
-    layout->addLayout(grid);
+    const int rowsHeight = qMax(grid->sizeHint().height(), grid->heightForWidth(popupWidth - 56));
+    rows->setMinimumHeight(rowsHeight);
+    scroll->setWidget(rows);
+    scroll->setFixedHeight(qMin(rowsHeight + 4, qMin(350, screen.height() / 2)));
+    layout->addWidget(scroll);
     const auto pricing = portfolio_->pricingStatus().section('\n', 0, 0);
     auto* note = textLabel(tr("잔고 조회 → 가격 평가 → 합계 순서입니다. 한 단계라도 끝나지 않은 자산은 합계에 넣지 않고 따로 표시합니다.") +
         (pricing.isEmpty() ? QString{} : QStringLiteral("\n") + pricing), popup);
     note->setProperty("type", "muted");
     note->setMaximumWidth(560);
     layout->addWidget(note);
-    auto* go = button(tr("계좌·연결에서 원인과 조치 보기"), "trustProcessConnections", popup);
+    auto* go = button(tr("내 계좌에서 원인과 조치 보기"), "trustProcessConnections", popup);
+    setActionRole(go, ActionRole::Primary);
     connect(go, &QPushButton::clicked, this, [this, popup] {
         if (auto* pages = findChild<QTabWidget*>("portfolioPages")) pages->setCurrentWidget(connectionsPage_);
         popup->close();
@@ -176,11 +228,28 @@ void LocalWindow::showTrustProcess() {
     actions->addStretch();
     actions->addWidget(go);
     layout->addLayout(actions);
-    connect(&vault_, &Vault::aboutToLock, popup, &QWidget::close);
+    for (auto* action : {go, prices, close}) {
+        for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+            auto* shortcut = new QShortcut(QKeySequence(key), action);
+            shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, action, &QPushButton::click);
+        }
+    }
+    connect(&vault_, &Vault::aboutToLock, popup, [popup] {
+        for (auto* label : popup->findChildren<QLabel*>()) {
+            label->clear();
+            label->setAccessibleName({});
+            label->setToolTip({});
+        }
+        popup->close();
+    });
     popup->adjustSize();
     const auto anchor = trustPill_->mapToGlobal(QPoint(trustPill_->width(), trustPill_->height() + 6));
-    popup->move(anchor.x() - popup->width(), anchor.y());
+    const int x = qBound(screen.left(), anchor.x() - popup->width(), qMax(screen.left(), screen.right() + 1 - popup->width()));
+    const int y = qBound(screen.top(), anchor.y(), qMax(screen.top(), screen.bottom() + 1 - popup->height()));
+    popup->move(x, y);
     popup->show();
+    go->setFocus(Qt::OtherFocusReason);
 }
 
 QJsonObject LocalWindow::valuationDiagnostics() {
@@ -203,9 +272,16 @@ void LocalWindow::exportValuationDiagnostics(QWidget* parent) {
     const auto alive = [this, generation] {
         return generation == exportGeneration_ && securityReady_ && portfolio_ && accountReadsAvailable(vault_);
     };
+    auto* notice = parent->findChild<QLabel*>("valuationExportNotice");
+    const auto showNotice = [notice](const QString& text) {
+        if (!notice) return;
+        notice->setText(text);
+        notice->setVisible(!text.isEmpty());
+    };
+    showNotice({});
     auto bundle = valuationDiagnostics();
     if (bundle.isEmpty()) {
-        QMessageBox::information(parent, tr("평가 진단"), portfolioInitialRefresh_
+        showNotice(portfolioInitialRefresh_
             ? tr("잠금 해제 뒤 현재 잔고와 가격을 확인하는 중이에요. 마지막 확인 화면이 현재 평가로 바뀐 뒤에 내보낼 수 있어요.")
             : tr("금고를 열고 자산 평가가 한 번 끝난 뒤에 내보낼 수 있어요."));
         return;
@@ -216,7 +292,11 @@ void LocalWindow::exportValuationDiagnostics(QWidget* parent) {
            "대사가 끝나면 파일을 지워 주세요. 계속할까요?").arg(raw ? tr(", 거래소 원시 응답") : QString{}),
         QMessageBox::Yes | QMessageBox::Cancel, parent);
     confirm.setObjectName("valuationExportConfirm");
+    confirm.setTextFormat(Qt::PlainText);
+    confirm.button(QMessageBox::Yes)->setText(tr("진단 파일 내보내기"));
+    confirm.button(QMessageBox::Cancel)->setText(tr("취소"));
     confirm.setDefaultButton(QMessageBox::Cancel);
+    confirm.setEscapeButton(QMessageBox::Cancel);
     exportDialog_ = &confirm;
     const bool agreed = confirm.exec() == QMessageBox::Yes;
     exportDialog_.clear();
@@ -226,24 +306,40 @@ void LocalWindow::exportValuationDiagnostics(QWidget* parent) {
         QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath("keefi-bundle-" + asOf.toString("yyyyMMdd-HHmmss") + ".json"),
         tr("JSON (*.json)"));
     chooser.setObjectName("valuationExportFile");
+    // A native panel can block the lock that has to dismiss it.
+    chooser.setOption(QFileDialog::DontUseNativeDialog);
+    chooser.setSupportedSchemes({"file"});
     chooser.setAcceptMode(QFileDialog::AcceptSave);
     chooser.setFileMode(QFileDialog::AnyFile);
     chooser.setDefaultSuffix("json");
+    chooser.setLabelText(QFileDialog::Accept, tr("저장"));
+    chooser.setLabelText(QFileDialog::Reject, tr("취소"));
+    chooser.resize(dialogSizeForScreen(parent, chooser.sizeHint()));
     exportDialog_ = &chooser;
     const bool chosen = chooser.exec() == QDialog::Accepted && !chooser.selectedFiles().isEmpty();
     exportDialog_.clear();
     if (!chosen || !alive()) return; // The bundle copy ends with this function.
     const auto path = chooser.selectedFiles().first();
     QSaveFile file(path);
-    if (!alive() || !file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(bundle).toJson(QJsonDocument::Indented)) < 0 || !file.commit()) {
-        if (alive()) QMessageBox::warning(parent, tr("평가 진단"), tr("파일을 저장하지 못했어요. 다른 위치를 골라 주세요."));
+    const auto content = QJsonDocument(bundle).toJson(QJsonDocument::Indented);
+    if (!alive() || !file.open(QIODevice::WriteOnly) || file.write(content) != content.size() || !file.commit()) {
+        if (alive()) showNotice(tr("파일을 저장하지 못했어요. 다른 위치를 골라 주세요."));
         return;
     }
-    if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-        QMessageBox::warning(parent, tr("평가 진단"), tr("저장했지만 파일 권한을 나만 읽기로 제한하지 못했어요. 파일을 직접 확인해 주세요.\n%1").arg(path));
-        return;
-    }
-    QMessageBox::information(parent, tr("평가 진단"), tr("%1 기준 평가를 저장했어요.\n%2").arg(asOf.toString("yyyy-MM-dd HH:mm:ss"), path));
+    const bool ownerOnly = QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    QMessageBox result(ownerOnly ? QMessageBox::Information : QMessageBox::Warning, tr("평가 진단"), {},
+                       QMessageBox::Ok, parent);
+    result.setObjectName("valuationExportResult");
+    result.setTextFormat(Qt::PlainText);
+    result.setText(ownerOnly
+        ? tr("%1 기준 평가를 저장했어요.\n%2").arg(asOf.toString("yyyy-MM-dd HH:mm:ss"), path)
+        : tr("저장했지만 파일 권한을 나만 읽기로 제한하지 못했어요. 파일을 직접 확인해 주세요.\n%1").arg(path));
+    result.button(QMessageBox::Ok)->setText(tr("닫기"));
+    result.setEscapeButton(QMessageBox::Ok);
+    connect(&result, &QDialog::finished, &result, [&result] { result.setText({}); });
+    exportDialog_ = &result;
+    result.exec();
+    exportDialog_.clear();
 }
 
 void LocalWindow::openOptions() {
@@ -383,6 +479,10 @@ void LocalWindow::openOptionsPage(const QString& page, const QString& listId) {
                 using State = ReleaseUpdater::State;
                 const auto state = releaseUpdater_->state();
                 status->setText(releaseUpdater_->status());
+                setActionRole(check, state == State::Available ? ActionRole::Secondary : ActionRole::Primary);
+                setActionRole(restart, state == State::Available ? ActionRole::Primary : ActionRole::Secondary);
+                setActionProgress(check, state == State::Checking, tr("업데이트 확인"), tr("확인 중…"));
+                setActionProgress(restart, state == State::Downloading, tr("업데이트 후 재시작"), tr("다운로드 중…"));
                 check->setEnabled(state != State::Checking && state != State::Downloading && state != State::Ready);
                 restart->setEnabled(state == State::Available);
             };
@@ -395,6 +495,12 @@ void LocalWindow::openOptionsPage(const QString& page, const QString& listId) {
     }
     {
         auto* page = addPage(tr("표시"), "optionsDisplay");
+        auto* contrast = new LocalCheckBox(tr("고대비 표시"), dialog);
+        contrast->setObjectName("optionHighContrast");
+        contrast->setChecked(KeefiTheme::instance()->highContrast());
+        page->addWidget(contrast);
+        page->addWidget(note(tr("밝은 테마와 어두운 테마에서 글자와 입력란 테두리를 더 선명하게 표시해요."), dialog));
+        connect(contrast, &QCheckBox::toggled, KeefiTheme::instance(), &KeefiTheme::setHighContrast);
         page->addWidget(new QLabel(tr("시장 요약"),dialog));
         for(const auto& choice:QList<QPair<QString,QString>>{{"breadth",tr("강세 비율")},{"relative",tr("BTC 대비")}}){
             auto* source=findChild<QCheckBox*>("exploreObservation_"+choice.first);if(!source)continue;
@@ -494,6 +600,14 @@ void LocalWindow::openOptionsPage(const QString& page, const QString& listId) {
         diagnosticsRow->addWidget(exportValuation);
         diagnosticsRow->addStretch();
         page->addLayout(diagnosticsRow);
+        auto* exportNotice = textLabel({}, dialog, "valuationExportNotice");
+        exportNotice->setProperty("type", "banner");
+        exportNotice->hide();
+        connect(&vault_, &Vault::aboutToLock, exportNotice, [exportNotice] {
+            exportNotice->clear();
+            exportNotice->hide();
+        });
+        page->addWidget(exportNotice);
         page->addWidget(note(tr("거래소 잔고와 맞춰 보기 위한 진단 파일이에요. 지금 화면의 평가 입력과 결과(잔고·가격·평가액)를 "
                                 "암호화하지 않은 JSON으로 저장해요. API 키와 금고 암호는 들어가지 않아요. "
                                 "원시 응답 기록을 켜면 그 뒤에 받은 응답 본문도 함께 들어가요."), dialog));

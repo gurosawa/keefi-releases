@@ -29,6 +29,7 @@
 #include <QEvent>
 #include <QSignalSpy>
 #include <QHeaderView>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
@@ -462,6 +463,9 @@ class ExploreLayoutTest final : public QObject {
     void todayWorldRowsSayWhatTheyShow();
     void todayCrossRateTooltipKeepsRefreshFailure_data();
     void todayCrossRateTooltipKeepsRefreshFailure();
+    void todayRowsExplainAFailedReadOnHover();
+    void todayHeadlineKeepsItsTextWhenThePageResizes();
+    void groupInformationFitsTheLoadedRowsAndHidesAddresses();
     void todayClosedRowsUseTheirOwnRefreshInterval_data();
     void todayClosedRowsUseTheirOwnRefreshInterval();
 };
@@ -1290,6 +1294,64 @@ void ExploreLayoutTest::todayCrossRateTooltipKeepsRefreshFailure() {
     QVERIFY(row.toolTip().contains(QStringLiteral("최근 재확인 실패")));
     world.failures[failedItem].clear();row.setData(metric());
     QVERIFY(!row.toolTip().contains(failure));
+}
+
+void ExploreLayoutTest::todayRowsExplainAFailedReadOnHover() {
+    auto world=syntheticWorld(SourceAt);
+    const auto show=[&](TodayLedgerRow& row,const QString& key){
+        for(const auto& [name,data]:todayWorldMarketMetrics(world,SourceAt))if(name==key)row.setData(data);
+    };
+    const auto reason=QStringLiteral("합성 원천 응답 확인 필요");
+    // Daily tables keep the last posting; a missing quote has nothing to keep.
+    world.dollarIndexFailure=world.japanYieldFailure=reason;
+    world.quotes[int(WorldMarketItem::Gold)]={};world.failures[int(WorldMarketItem::Gold)]=reason+QStringLiteral(" https://example.invalid/synthetic");
+    world.quotes[int(WorldMarketItem::Silver)]={};
+    for(const auto* key:{"dxy","jgb","gold"}){
+        TodayLedgerRow row;show(row,key);
+        QVERIFY2(row.toolTip().contains(reason),key);QVERIFY2(row.accessibleDescription().contains(reason),key);
+        QVERIFY2(!row.toolTip().contains("https://"),key);
+        QCOMPARE(row.toolTip().contains(QStringLiteral("최근 재확인 실패")),QString(key)!="gold");
+    }
+    TodayLedgerRow waiting;show(waiting,"silver");
+    QVERIFY(waiting.toolTip().contains(QStringLiteral("받는 중"))&&!waiting.toolTip().contains(reason));
+    // The same row drops the reason once a read succeeds again.
+    TodayLedgerRow recovered;show(recovered,"dxy");QVERIFY(recovered.toolTip().contains(reason));
+    world.dollarIndexFailure.clear();show(recovered,"dxy");QVERIFY(!recovered.toolTip().contains(reason));
+}
+
+void ExploreLayoutTest::todayHeadlineKeepsItsTextWhenThePageResizes() {
+    ExploreTodayView today;today.resize(1200,900);today.show();QCoreApplication::processEvents();
+    auto* headline=today.findChild<QLabel*>("todayHeadline");QVERIFY(headline);
+    QCOMPARE(headline->accessibleName(),QStringLiteral("공개 시장 정보를 받고 있어요")); // Waiting, not blank.
+    const auto text=QStringLiteral("시장 요약 · <b>합성</b> &amp; 확인");
+    today.setHeadline(text);const auto tooltip=headline->toolTip();
+    for(const int width:{1000,1300,1200}){
+        today.resize(width,900);QCoreApplication::processEvents();
+        QCOMPARE(headline->accessibleName(),text);QCOMPARE(headline->toolTip(),tooltip);
+        QVERIFY2(headline->text().startsWith(QStringLiteral("시장 요약")),qPrintable(headline->text()));
+    }
+}
+
+void ExploreLayoutTest::groupInformationFitsTheLoadedRowsAndHidesAddresses() {
+    auto world=syntheticWorld(SourceAt);
+    const auto reason=QStringLiteral("합성 원천 응답 확인 필요");
+    // Gold has no value; silver keeps its last one. Both failures quote an address.
+    world.quotes[int(WorldMarketItem::Gold)]={};world.failures[int(WorldMarketItem::Gold)]=reason+" https://example.invalid/gold coin:upbit:KRW-BTC";
+    world.failures[int(WorldMarketItem::Silver)]=reason+" https://example.invalid/silver";
+    ExploreTodayView view;view.resize(1024,700);view.show();
+    for(const auto& [key,data]:todayWorldMarketMetrics(world,SourceAt))view.setMetric(key,data);
+    auto* info=view.findChild<InfoButton*>("todayGroupInfo_commodities");QVERIFY(info);
+    QTest::mouseClick(info,Qt::LeftButton);QTRY_VERIFY(info->informationOpen());
+    QPointer<QDialog> dialog=info->findChild<QDialog*>("infoDialog");QVERIFY(dialog);
+    const auto firstSize=dialog->size();
+    auto* notes=dialog->findChild<QPlainTextEdit*>("infoPublicText");QVERIFY(notes&&notes->isVisible());
+    const auto text=notes->toPlainText();
+    QVERIFY2(text.count(reason)==2,qPrintable(text));QVERIFY(text.contains(QStringLiteral("최근 재확인 실패")));
+    QVERIFY2(!text.contains("example.invalid")&&!text.contains("coin:"),qPrintable(text));
+    // The first opening has the room that a later one, with the rows already filled in, gets.
+    dialog->close();QTRY_VERIFY(dialog.isNull());
+    QTest::mouseClick(info,Qt::LeftButton);QTRY_VERIFY(info->informationOpen());
+    QCOMPARE(info->findChild<QDialog*>("infoDialog")->size(),firstSize);
 }
 
 void ExploreLayoutTest::todayClosedRowsUseTheirOwnRefreshInterval_data() {

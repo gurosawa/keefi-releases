@@ -224,13 +224,24 @@ void VaultMarkTest::createFormFlagsMatchTheRules_data() {
 }
 void VaultMarkTest::createFormFlagsMatchTheRules() {
     QFETCH(QString, password); QFETCH(QString, confirmation); QFETCH(int, rules); QFETCH(bool, ready);
-    VaultDialog form(VaultDialog::Mode::Create, nullptr, VaultDialog::Presentation::Embedded);
-    int lastRules = -1; bool lastReady = false;
-    connect(&form, &VaultDialog::ruleProgressChanged, this, [&](int met, bool canSubmit) { lastRules = met; lastReady = canSubmit; });
-    edit(&form, "newPassword")->setText("seed"); // leave the initial empty state so every row reports
-    edit(&form, "newPassword")->setText(password); edit(&form, "confirmPassword")->setText(confirmation);
-    QCOMPARE(lastRules, rules); QCOMPARE(lastReady, ready);
-    QCOMPARE(lastReady, submit(&form)->isEnabled());
+    int lastRules = -1, signalsReceived = 0, beforeDestruction = 0;
+    bool lastReady = false;
+    {
+        VaultDialog form(VaultDialog::Mode::Create, nullptr, VaultDialog::Presentation::Embedded);
+        connect(&form, &VaultDialog::ruleProgressChanged, this, [&](int met, bool canSubmit) {
+            lastRules = met;
+            lastReady = canSubmit;
+            ++signalsReceived;
+        });
+        edit(&form, "newPassword")->setText("seed"); // leave the initial empty state so every row reports
+        edit(&form, "newPassword")->setText(password);
+        edit(&form, "confirmPassword")->setText(confirmation);
+        QCOMPARE(lastRules, rules);
+        QCOMPARE(lastReady, ready);
+        QCOMPARE(lastReady, submit(&form)->isEnabled());
+        beforeDestruction = signalsReceived;
+    }
+    QCOMPARE(signalsReceived, beforeDestruction);
 }
 
 void VaultMarkTest::unlockFormLightsAllOrNothing() {

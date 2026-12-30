@@ -307,6 +307,31 @@ class MarketFlowPageTest final:public QObject {
         auto* context=window.findChild<QWidget*>("marketFlowContext");QVERIFY(context);for(auto* label:context->findChildren<QLabel*>())QVERIFY(!label->text().contains("SYNTHETIC_FLOW_PRIVATE_ALIAS"));
         vault.lock();QVERIFY(!toggle->isChecked());QVERIFY(window.findChild<QLabel*>("marketFlowCalendarPrivateContext")->text().isEmpty());
     }
+    void todayRowsKeepLongEvidenceInTheInformationDialog() {
+        ExploreTodayView today;
+        today.resize(1080, 700);
+        today.show();
+        ExploreMetricCardData quote;
+        quote.title = QStringLiteral("BTC 김프");
+        quote.value = QStringLiteral("2.00");
+        quote.unit = "%";
+        quote.publicInformation = QStringLiteral("공개 환율 관측 근거\nhttps://example.invalid/syntheticRate");
+        quote.evidence.append({"test", "합성 시세", {}, 1767236400000LL, 1767236400000LL, true, "확인"});
+        today.setMetric("gap", quote);
+        auto* gap = today.findChild<TodayLedgerRow*>("todayMetric_gap");
+        auto* info = today.findChild<InfoButton*>("todayGroupInfo_rates");
+        QVERIFY(gap && info);
+        QVERIFY(gap->toolTip().contains("2.00%"));
+        QVERIFY(gap->toolTip().contains("합성 시세") && gap->toolTip().contains("KST"));
+        QVERIFY(!gap->toolTip().contains("https://") && !gap->toolTip().contains("공개 환율 관측 근거"));
+        QVERIFY(!gap->accessibleDescription().contains("https://"));
+        QTest::keyClick(info, Qt::Key_Return);
+        auto* body = info->findChild<QPlainTextEdit*>("infoPublicText");
+        QVERIFY(body && body->isVisible() && body->isReadOnly());
+        QVERIFY(body->toPlainText().contains(quote.publicInformation));
+        QTest::keyClick(body, Qt::Key_Escape);
+        QTRY_VERIFY(!info->findChild<QWidget*>("infoDialog") || !info->findChild<QWidget*>("infoDialog")->isVisible());
+    }
     void optionalSyntheticFlowRenders(){
         const auto out=qEnvironmentVariable("KEEFI_P4_RENDER_DIR");if(out.isEmpty())QSKIP("Optional synthetic P4 market-flow PNG artifacts; set KEEFI_P4_RENDER_DIR to export.");QVERIFY(QDir().mkpath(out));
         for(const auto mode:{ThemeMode::Light,ThemeMode::Dark}){

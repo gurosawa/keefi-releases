@@ -18,7 +18,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 SUITES = ("kiwoom", "kiwoom_trading", "retired_connections", "connection_form", "local_window",
           "profile_upgrade", "release_update", "auto_chart_geometry", "chart_timeframe_pins",
-          "chart_side_panel", "market_candles_view", "chart_market_context")
+          "chart_side_panel", "market_candles_view", "chart_market_context",
+          "day_close", "report_journal", "report_history", "report_page", "report_ai")
 FORM_CASES = ("kiwoomFilePairIsValidatedBeforeUpdatingEitherField",
               "suspendedBrokersRejectNewAndExistingCredentials", "stockChartChooserUsesLiveBrokersAndReturnsToChart")
 WINDOW_CASES = ("brokerConnectionReturnsToOrigin", "suspendedBrokersKeepOnlyRemovalAction",
@@ -76,6 +77,24 @@ def deploy_dependencies(app, objdump, sdk_bins, env):
             binaries.append(dest)
 
 
+def test_count(suite, output, code):
+    totals = re.findall(r"Totals:\s*(\d+) passed,\s*(\d+) failed,\s*(\d+) skipped,\s*(\d+) blacklisted", output)
+    if code != 0 or len(totals) != 1:
+        return None
+    passed, failed, skipped, blacklisted = map(int, totals[0])
+    if passed <= 2 or failed or blacklisted:
+        return None
+    if skipped:
+        # Qt reports the Unix-only memory-lock fixture as skipped on Windows.
+        # Reject any other skip, including a different test in the same suite.
+        if suite != "report_journal" or skipped != 1 or not re.search(
+            r"^SKIP\s*:\s*ReportJournalTest::largeJournalsNeedOnlyTheirKeyInLockedMemory\(\)\s+"
+            r"RLIMIT_MEMLOCK is Unix-specific\.\s*$", output, re.MULTILINE
+        ):
+            return None
+    return passed
+
+
 def run_tests(build, env):
     # The remaining market-view/context cases include opt-in live network probes. Gate the
     # packaged chart on offline, real-widget cases for the controls delivered in this build.
@@ -107,7 +126,9 @@ def run_tests(build, env):
     # the 1440px assertions on a full-size Qt test screen, plus real HWND
     # interactions that fit the runner. The packaged executable and updater
     # smoke tests always run with the Windows platform plugin.
-    wide_suites = {"chart_side_panel", "market_candles_view", "chart_market_context"}
+    # The report UI tests must not touch the desktop user's clipboard.
+    wide_suites = {"chart_side_panel", "market_candles_view", "chart_market_context",
+                   "report_ai", "report_page", "day_close"}
     screen = build / "packaging-qt-screen.json"
     screen.write_text(json.dumps({"screens": [{"name": "Release QA", "x": 0, "y": 0,
                                                "width": 1920, "height": 1080, "logicalDpi": 96,
@@ -138,16 +159,16 @@ def run_tests(build, env):
             code = None
             print(f"{label}: {error}", flush=True)
         output = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
-        totals = re.search(r"Totals:\s*(\d+) passed,\s*(\d+) failed,\s*(\d+) skipped,\s*(\d+) blacklisted", output)
-        if not (code == 0 and totals and int(totals[1]) > 2 and totals.groups()[1:] == ("0", "0", "0")):
+        passed = test_count(suite, output, code)
+        if passed is None:
             for line in output.splitlines():
                 if line.lstrip().startswith(("FAIL!", "QFATAL", "SKIP", "XPASS", "Loc:", "Totals:")):
                     print(line, flush=True)
             failures.append(label)
             print(f"Windows {label} tests failed (exit {code}); see {log}", flush=True)
             continue
-        print(f"{label}: {totals[0]}", flush=True)
-        results[label] = int(totals[1])
+        print(f"{label}: {next(line for line in output.splitlines() if 'Totals:' in line)}", flush=True)
+        results[label] = passed
     return results, failures
 
 
@@ -196,7 +217,7 @@ def smoke_extracted(app, work, version):
             print(f"Packaged {attempt} startup: {error}", flush=True)
         data = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {}
         expected = {"application": "KEEFI", "application_version": version, "build_channel": "production",
-                    "read_only_build": True, "security_ready": True, "visible": True, "startup_vault_gate_visible": True,
+                    "read_only_build": True, "process_hardened": True, "security_ready": True, "visible": True, "startup_vault_gate_visible": True,
                     "vault_unlocked": False, "vault_exists": False, "account_count": 0, "windows_schannel_ready": True}
         fields = ("startup_phase", "security_status", "process_hardened", "security_ready", "windows_schannel_ready")
         summary = {k: data[k] for k in fields if k in data}
@@ -258,7 +279,7 @@ def build_package(args):
                         app / binary.name], env=env, check=True)
         # Keep all plugins beside the portable binary, including the built-in Windows TLS backend.
         (app / "qt.conf").write_text("[Paths]\nPrefix=.\nPlugins=.\n", encoding="ascii")
-        required = ("platforms/qwindows.dll", "tls/qschannelbackend.dll", "Qt6Network.dll",
+        required = ("platforms/qwindows.dll", "tls/qschannelbackend.dll", "imageformats/qjpeg.dll", "Qt6Network.dll",
                     "Qt6WebSockets.dll", "Qt6Core.dll", "Qt6Widgets.dll", "Qt6Gui.dll")
         for relative in required:
             require((app / relative).is_file(), f"Missing deployed runtime {relative}")

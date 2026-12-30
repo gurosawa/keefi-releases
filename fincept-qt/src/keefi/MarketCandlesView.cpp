@@ -1,4 +1,5 @@
 #include "keefi/KeefiTheme.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/ProductIdentity.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/MarketCandlesView.h"
@@ -9,7 +10,6 @@
 #include "keefi/LedgerTextLabel.h"
 #include "keefi/UsabilityPresentation.h"
 #include "keefi/InfoButton.h"
-#include "keefi/CompactControls.h"
 #include "keefi/LocalComboBox.h"
 #include "keefi/LocalMenuControls.h"
 #include "keefi/SegmentedControlStyle.h"
@@ -375,7 +375,7 @@ MarketCandlesView::MarketCandlesView(MarketCandles* model,QWidget* p):QWidget(p)
     title_=new LedgerTextLabel(FontRole::BodyStrong15,this);title_->setObjectName("marketCandlesTitle");title_->setWordWrap(false);title_->setMinimumWidth(0);title_->setTextFormat(Qt::PlainText);
     heading->addWidget(title_,1);
     auto* information=new InfoButton(this);information_=information;information->setObjectName("marketCandlesInformation");information->setFixedSize(CompactButtonHeight,CompactButtonHeight);heading->addWidget(information);
-    indicatorPicker_=new QPushButton(tr("fx Indicators"),this);indicatorPicker_->setObjectName("chartStudyPicker");indicatorPicker_->setAccessibleName(tr("Find and enable indicators"));indicatorPicker_->setMinimumSize(60,44);
+    indicatorPicker_=new QPushButton(tr("fx 지표"),this);indicatorPicker_->setObjectName("chartStudyPicker");indicatorPicker_->setAccessibleName(tr("지표 검색 및 적용"));indicatorPicker_->setMinimumSize(60,44);
     applyCompactButton(indicatorPicker_);
     layout->addLayout(heading);
     connect(indicatorPicker_,&QPushButton::clicked,this,&MarketCandlesView::showIndicatorPicker);
@@ -426,7 +426,7 @@ MarketCandlesView::MarketCandlesView(MarketCandles* model,QWidget* p):QWidget(p)
     indicatorMore_=new QPushButton(indicatorLegend_);indicatorMore_->setObjectName("chartStudyMore");
     applyCompactButton(indicatorMore_, true);
     indicatorMore_->setFont(KeefiFonts::font(FontRole::Caption12));
-    indicatorMore_->setAccessibleName(tr("Show all enabled indicators"));
+    indicatorMore_->setAccessibleName(tr("적용한 지표 전체 보기"));
     connect(indicatorMore_,&QPushButton::clicked,this,&MarketCandlesView::showIndicatorOverflow);legendRow->addWidget(indicatorMore_,0,Qt::AlignTop);
     chartStyleButton_=new QToolButton(this);chartStyleButton_->setObjectName("chartStyleButton");
     chartStyleButton_->setIconSize(QSize(16,16));chartStyleButton_->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -442,13 +442,13 @@ MarketCandlesView::MarketCandlesView(MarketCandles* model,QWidget* p):QWidget(p)
     ChartStudyPreferences supported;for(const auto& id:supported.supportedIds("coin")+QStringList{"stock_flow"}){
         auto* chip=new StudyChip(legendContents);chip->setObjectName("chartStudyChip_"+id);chip->setMinimumWidth(0);chip->setFixedHeight(CompactButtonHeight);
         auto* row=new QHBoxLayout(chip);row->setContentsMargins(StudyChipLeadingPadding,0,0,0);row->setSpacing(0);
-        auto* help=new QPushButton(chip);help->setObjectName("chartStudyHelp_"+id);help->setAccessibleName(studyName(id)+tr(" Information"));help->setMinimumWidth(CompactButtonHeight);help->setFixedHeight(CompactButtonHeight);help->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);help->setAutoDefault(true);
+        auto* help=new QPushButton(chip);help->setObjectName("chartStudyHelp_"+id);help->setAccessibleName(studyName(id)+tr(" 정보 보기"));help->setMinimumWidth(CompactButtonHeight);help->setFixedHeight(CompactButtonHeight);help->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);help->setAutoDefault(true);
         auto* helpLayout=new QHBoxLayout(help);helpLayout->setContentsMargins(0,0,0,0);
         auto* text=new StudyLegendLabel(help);text->setObjectName("chartStudyStatus_"+id);text->setWordWrap(false);text->setMinimumWidth(0);text->setTextFormat(Qt::PlainText);text->setAttribute(Qt::WA_TransparentForMouseEvents);helpLayout->addWidget(text,1);
         auto* mark=new QLabel(tr("ⓘ"),help);mark->setFont(KeefiFonts::font(FontRole::Caption12));mark->setFixedWidth(StudyChipInfoMarkWidth);mark->setAttribute(Qt::WA_TransparentForMouseEvents);helpLayout->addWidget(mark);row->addWidget(help,1);
         setThemeStyle(help,"QPushButton { border:0; padding:0; background:transparent; text-align:left; } QPushButton:hover, QPushButton:focus { background:${surface}; }");connect(help,&QPushButton::clicked,this,[this,id,help]{showIndicatorHelp(id,help);});
         auto* eye=new QToolButton(chip);eye->setObjectName("chartStudyEye_"+id);eye->setCheckable(true);eye->setIconSize(QSize(16,16));applyCompactButton(eye, true);row->addWidget(eye);
-        auto* off=new QToolButton(chip);off->setObjectName("chartStudyOff_"+id);off->setAccessibleName(studyName(id)+tr(" Turn Off"));off->setToolTip(tr("이 지표의 적용을 꺼요."));off->setIconSize(QSize(16,16));applyCompactButton(off, true);row->addWidget(off);
+        auto* off=new QToolButton(chip);off->setObjectName("chartStudyOff_"+id);off->setAccessibleName(studyName(id)+tr(" 끄기"));off->setToolTip(tr("이 지표의 적용을 꺼요."));off->setIconSize(QSize(16,16));applyCompactButton(off, true);row->addWidget(off);
         connect(eye,&QToolButton::toggled,this,[this,id](bool visible){if(indicatorPreferences_)indicatorPreferences_->setVisible(id,visible);});
         connect(off,&QToolButton::clicked,this,[this,id]{if(indicatorPreferences_)indicatorPreferences_->setEnabled(id,false);});
         indicatorChips_.insert(id,chip);chip->hide();
@@ -513,8 +513,14 @@ MarketCandlesView::MarketCandlesView(MarketCandles* model,QWidget* p):QWidget(p)
     auto* navigationLayout=new QHBoxLayout(navigation);navigationLayout->setContentsMargins(0,0,0,0);navigationLayout->setSpacing(6);
     historyStatus_=new QLabel(navigation);historyStatus_->setObjectName("chartHistoryStatus");historyStatus_->setFont(KeefiFonts::font(FontRole::Caption12));
     historyStatus_->setTextFormat(Qt::PlainText);historyStatus_->setMinimumWidth(0);historyStatus_->setWordWrap(true);navigationLayout->addWidget(historyStatus_,1);
-    historyRetry_=new QPushButton(tr("이전 봉 다시 시도"),navigation);historyRetry_->setObjectName("chartHistoryRetry");applyCompactButton(historyRetry_);navigationLayout->addWidget(historyRetry_);
-    liveReturn_=new QPushButton(tr("실시간으로"),navigation);liveReturn_->setObjectName("chartReturnToLive");applyCompactButton(liveReturn_);navigationLayout->addWidget(liveReturn_);
+    historyRetry_ = new QPushButton(tr("이전 봉 다시 시도"), navigation);
+    historyRetry_->setObjectName("chartHistoryRetry");
+    liveReturn_ = new QPushButton(tr("실시간으로"), navigation);
+    liveReturn_->setObjectName("chartReturnToLive");
+    for (auto* action : {historyRetry_, liveReturn_}) {
+        applyCompactButton(action);
+        navigationLayout->addWidget(action);
+    }
     chartColumnLayout->addWidget(navigation);
     // These studies produce a current observation, rather than a price series.
     // Keep their actual values in the chart even when the editing legend is closed.
@@ -668,6 +674,11 @@ void MarketCandlesView::setToolbarHosts(QWidget* instrumentHost,QWidget* control
     auto* controls=qobject_cast<QBoxLayout*>(controlsHost->layout());
     if(!instrument||!controls)return;
     toolbarMenuAnchor_=menuAnchor;
+    // Moving the controls into the workspace frees the separate heading row.
+    // Match the workspace target size without taking space from the price
+    // axis in a self-contained view that still has its own heading.
+    for (auto* button : {historyRetry_, liveReturn_})
+        button->setFixedHeight(qMax(CompactButtonHeight, controlsHost->minimumHeight()));
     setTitleHost(instrumentHost);
     for(auto* widget:{static_cast<QWidget*>(information_.data()),static_cast<QWidget*>(indicatorPicker_),static_cast<QWidget*>(indicatorApplied_),static_cast<QWidget*>(chartStyleButton_)}){
         headingLayout_->removeWidget(widget);
@@ -1237,7 +1248,7 @@ void MarketCandlesView::refreshIndicatorUi(){
         if(show){
             const auto text=state->label+" · "+state->status;
             if(label->text()!=text)label->setText(text);
-            label->setToolTip(state->reason.isEmpty()?text:text+"\n"+state->reason);
+            label->setToolTip(plainToolTip(state->reason.isEmpty()?text:text+"\n"+state->reason));
             showReadouts=true;
         }else if(!label->text().isEmpty()){
             label->clear();label->setToolTip({});
@@ -1256,12 +1267,21 @@ void MarketCandlesView::refreshIndicatorUi(){
     const auto legendEye = indicatorLegend_->property("selectedEyeIcon").value<QIcon>();
     for(auto i=indicatorChips_.begin();i!=indicatorChips_.end();++i){const auto id=i.key();auto* chip=i.value();const bool on=supported.contains(id)&&indicatorPreferences_->enabled(id),visible=on&&indicatorPreferences_->visible(id);
         auto* text=static_cast<StudyLegendLabel*>(chip->findChild<QLabel*>("chartStudyStatus_"+id));text->setLegendText(studyName(id),{});text->setProperty("accent",false);text->update();
-        chip->setProperty("legendHasValue",on);const auto state=byId.value(id);chip->setToolTip(studyName(id)+" · "+state.status+(state.reason.isEmpty()?QString{}:"\n"+state.reason));if(id=="similarity"){QStringList paths;for(int i=0;i<studySnapshot_.similarity.paths.size();++i)paths<<tr("경로 %1 · 유사도(상관) %2").arg(i+1).arg(QString::number(studySnapshot_.similarity.paths[i].correlation,'f',3));chip->setToolTip(chip->toolTip()+"\n"+paths.join("\n"));}
+        chip->setProperty("legendHasValue", on);
+        const auto state = byId.value(id);
+        auto hint = studyName(id) + " · " + state.status;
+        if (!state.reason.isEmpty()) hint += "\n" + state.reason;
+        if (id == "similarity") {
+            for (int i = 0; i < studySnapshot_.similarity.paths.size(); ++i)
+                hint += tr("\n경로 %1 · 유사도(상관) %2").arg(i + 1)
+                    .arg(QString::number(studySnapshot_.similarity.paths[i].correlation, 'f', 3));
+        }
+        chip->setToolTip(plainToolTip(hint));
         chip->findChild<QPushButton*>("chartStudyHelp_"+id)->setToolTip(chip->toolTip());
         auto* eye=chip->findChild<QToolButton*>("chartStudyEye_"+id);const QSignalBlocker block(eye);eye->setChecked(indicatorPreferences_&&indicatorPreferences_->visible(id));
         const auto& eyeIcon=visible?legendEye:indicatorEyeHiddenIcon_;
         if(eye->icon().cacheKey()!=eyeIcon.cacheKey())eye->setIcon(eyeIcon);
-        eye->setAccessibleName(studyName(id)+(visible?tr(" Visible; hide on chart"):tr(" Hidden; show on chart")));eye->setToolTip(visible?tr("차트에서 이 지표를 숨겨요. 적용 상태는 유지돼요."):tr("차트에 이 지표를 표시해요."));
+        eye->setAccessibleName(studyName(id)+(visible?tr(" 표시 중 · 차트에서 숨기기"):tr(" 숨김 · 차트에 표시하기")));eye->setToolTip(visible?tr("차트에서 이 지표를 숨겨요. 적용 상태는 유지돼요."):tr("차트에 이 지표를 표시해요."));
         auto* off=chip->findChild<QToolButton*>("chartStudyOff_"+id);if(off->icon().cacheKey()!=indicatorOffIcon_.cacheKey())off->setIcon(indicatorOffIcon_);
     }
     legendIds_=indicatorPreferences_?indicatorPreferences_->enabledOrder(market):QStringList{};
@@ -1384,8 +1404,8 @@ void MarketCandlesView::refreshCoreStudySummary(){
 void MarketCandlesView::layoutIndicatorChips(){
     if(!indicatorMore_||!chart_)return;
     const bool expanded=indicatorApplied_&&indicatorApplied_->isChecked();
-    indicatorApplied_->setText(tr("Enabled %1 %2").arg(legendIds_.size()).arg(expanded?QStringLiteral("▴"):QStringLiteral("▾")));
-    indicatorApplied_->setAccessibleName(tr("%1 enabled indicators; %2").arg(legendIds_.size()).arg(expanded?tr("Collapse"):tr("Expand")));
+    indicatorApplied_->setText(tr("적용 %1개 %2").arg(legendIds_.size()).arg(expanded?QStringLiteral("▴"):QStringLiteral("▾")));
+    indicatorApplied_->setAccessibleName(tr("적용한 지표 %1개 · %2").arg(legendIds_.size()).arg(expanded?tr("접기"):tr("펼치기")));
     indicatorApplied_->setEnabled(indicatorPreferences_);
     if(coreStudySummary_)coreStudySummary_->setVisible(expanded);
     auto* overlay=static_cast<StudyLegendOverlay*>(indicatorLegend_);
@@ -1405,19 +1425,19 @@ void MarketCandlesView::layoutIndicatorChips(){
         for(int i=0;i<5;++i)indicatorLegendLayout_->setColumnStretch(i,i<shown?1:0);
         laidOutLegendIds_=shownIds;legendColumns_=shown;
     }
-    const int count=legendIds_.size()-shown;indicatorMore_->setVisible(expanded&&count>0);indicatorMore_->setText("+"+QString::number(count));indicatorMore_->setAccessibleName(tr("Show %1 more enabled indicators").arg(count));
+    const int count=legendIds_.size()-shown;indicatorMore_->setVisible(expanded&&count>0);indicatorMore_->setText("+"+QString::number(count));indicatorMore_->setAccessibleName(tr("적용한 지표 %1개 더 보기").arg(count));
     overlay->arrange(chart_,budget,shownIds,count>0,expanded&&!legendIds_.isEmpty());
 }
 void MarketCandlesView::showIndicatorOverflow(){
-    if(!indicatorPreferences_)return;QDialog dialog(this);dialog.setObjectName("chartStudyOverflow");dialog.setWindowTitle(tr("Enabled Indicators"));dialog.resize(520,440);
+    if(!indicatorPreferences_)return;QDialog dialog(this);dialog.setObjectName("chartStudyOverflow");dialog.setWindowTitle(tr("적용한 지표"));dialog.resize(520,440);
     auto* layout=new QVBoxLayout(&dialog);auto* scroll=new QScrollArea(&dialog);scroll->setWidgetResizable(true);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* content=new QWidget;auto* rows=new QVBoxLayout(content);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);
-    for(const auto& id:legendIds_){auto* row=new QWidget(content);auto* cells=new QHBoxLayout(row);cells->setContentsMargins(0,0,0,0);auto* text=new QPushButton(studyName(id)+tr(" ⓘ"),row);text->setObjectName("chartStudyOverflowHelp_"+id);text->setAccessibleName(studyName(id)+tr(" Information"));text->setMinimumSize(44,44);text->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);cells->addWidget(text,1);connect(text,&QPushButton::clicked,this,[this,id,text]{showIndicatorHelp(id,text);});
-        auto* eye=new QPushButton(row);eye->setCheckable(true);eye->setChecked(indicatorPreferences_->visible(id));eye->setMinimumSize(100,44);eye->setAccessibleName(studyName(id)+tr(" Toggle Visibility"));cells->addWidget(eye);
-        const auto showEye=[this,eye](bool visible){eye->setText(visible?tr("Visible"):tr("Hidden"));eye->setIcon(visible?indicatorEyeShownIcon_:indicatorEyeHiddenIcon_);};showEye(eye->isChecked());
-        auto* off=new QPushButton("×",row);off->setFixedSize(44,44);off->setAccessibleName(studyName(id)+tr(" Turn Off"));cells->addWidget(off);
+    for(const auto& id:legendIds_){auto* row=new QWidget(content);auto* cells=new QHBoxLayout(row);cells->setContentsMargins(0,0,0,0);auto* text=new QPushButton(studyName(id)+tr(" ⓘ"),row);text->setObjectName("chartStudyOverflowHelp_"+id);text->setAccessibleName(studyName(id)+tr(" 정보 보기"));text->setMinimumSize(44,44);text->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);cells->addWidget(text,1);connect(text,&QPushButton::clicked,this,[this,id,text]{showIndicatorHelp(id,text);});
+        auto* eye=new QPushButton(row);eye->setCheckable(true);eye->setChecked(indicatorPreferences_->visible(id));eye->setMinimumSize(100,44);eye->setAccessibleName(studyName(id)+tr(" 표시 전환"));cells->addWidget(eye);
+        const auto showEye=[this,eye](bool visible){eye->setText(visible?tr("표시"):tr("숨김"));eye->setIcon(visible?indicatorEyeShownIcon_:indicatorEyeHiddenIcon_);};showEye(eye->isChecked());
+        auto* off=new QPushButton("×",row);off->setFixedSize(44,44);off->setAccessibleName(studyName(id)+tr(" 끄기"));cells->addWidget(off);
         connect(eye,&QPushButton::toggled,&dialog,[this,id,showEye](bool visible){indicatorPreferences_->setVisible(id,visible);showEye(visible);});
-        connect(off,&QPushButton::clicked,&dialog,[this,id,text,eye,off]{indicatorPreferences_->setEnabled(id,false);text->setText(studyName(id)+tr(" · Off"));eye->setEnabled(false);off->setEnabled(false);});rows->addWidget(row);
-    }rows->addStretch();scroll->setWidget(content);layout->addWidget(scroll);QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);buttons.button(QDialogButtonBox::Close)->setText(tr("Close"));buttons.button(QDialogButtonBox::Close)->setMinimumSize(44,44);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);dialog.exec();QTimer::singleShot(0,this,[this]{window()->activateWindow();(indicatorMore_->isVisible()?indicatorMore_:indicatorPicker_)->setFocus(Qt::OtherFocusReason);});
+        connect(off,&QPushButton::clicked,&dialog,[this,id,text,eye,off]{indicatorPreferences_->setEnabled(id,false);text->setText(studyName(id)+tr(" · 꺼짐"));eye->setEnabled(false);off->setEnabled(false);});rows->addWidget(row);
+    }rows->addStretch();scroll->setWidget(content);layout->addWidget(scroll);QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);buttons.button(QDialogButtonBox::Close)->setText(tr("닫기"));buttons.button(QDialogButtonBox::Close)->setMinimumSize(44,44);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);dialog.exec();QTimer::singleShot(0,this,[this]{window()->activateWindow();(indicatorMore_->isVisible()?indicatorMore_:indicatorPicker_)->setFocus(Qt::OtherFocusReason);});
 }
 void MarketCandlesView::refreshLowerPane(){
     if (!lowerPane_) return;
@@ -1642,7 +1662,16 @@ void MarketCandlesView::refreshInformation(){
     const bool matches=data.identity==identity_&&data.intervalMs==intervalMs_;
     if(!matches){data.available=false;data.delayed=false;data.sourceTimeMs=0;if(stock)data.reason=selectablePlainText(status_);else data.reason.clear();}
     const auto provider=stock?(stockSnapshot_.source==StockSourceKind::KiwoomDaily?tr("키움증권"):stockSnapshot_.source==StockSourceKind::Toss?tr("토스증권"):QString{}):identity_.startsWith("coin:upbit:")?QStringLiteral("업비트"):identity_.startsWith("coin:binance:")?QStringLiteral("바이낸스"):QString{};
-    const auto hint=usabilitySourceTime(provider,data.sourceTimeMs);if(title_)title_->setToolTip(title_->property("elideRight").toBool()?title_->text()+QStringLiteral("\n")+hint:hint);
+    const auto hint = usabilitySourceTime(provider, data.sourceTimeMs);
+    if (title_) {
+        // titleHtml already escapes the instrument name and adds font spans.
+        // Only the appended text needs escaping inside that trusted markup.
+        const bool elided = title_->property("elideRight").toBool();
+        if (elided && title_->textFormat() == Qt::RichText)
+            title_->setToolTip(title_->text() + (hint.isEmpty() ? QString{} : "<br>" + hint.toHtmlEscaped()));
+        else
+            title_->setToolTip(plainToolTip(elided ? title_->text() + "\n" + hint : hint));
+    }
     QStringList information{findChild<QLabel*>("marketCandlesDefinition")->text(),findChild<QLabel*>("marketCandlesStudyDetails")->text(),hint};
     const bool metadataFailure=!stock&&metadataFailureIdentity_==identity_&&!metadataFailureReason_.isEmpty()&&!data.available;
     if(metadataFailure)information<<tr("종목 목록 조회 실패 · %1").arg(metadataFailureReason_);

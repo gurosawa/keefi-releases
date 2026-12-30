@@ -7,7 +7,7 @@
 #include <QStringList>
 
 namespace keefi::storage_detail {
-enum class Kind { Vault, Assets, Swap, Price, Imported, Package };
+enum class Kind { Vault, Assets, Swap, Price, Imported, Package, Report };
 enum class Format { Invalid, Legacy, Current };
 QByteArray magic(Kind,Format);
 Format formatOf(const QByteArray&,Kind);
@@ -15,6 +15,11 @@ QByteArray keyDomain(Kind,Format);
 bool deriveStoreKey(const SecureBuffer& root,Kind,Format,SecureBuffer* key,QString* error);
 bool decodeStore(const QByteArray&,Kind,const SecureBuffer& root,SecureBuffer* plain,QString* error);
 QByteArray encodeStore(const SecureBuffer&,Kind,const SecureBuffer& root,QString* error);
+// For large records that stay in ordinary memory while the vault is open, such
+// as the journal. Windows and some Linux systems lock only a few hundred
+// kilobytes. The key is still locked, and the caller wipes the decoded bytes.
+bool decodeStore(const QByteArray&,Kind,const SecureBuffer& root,QByteArray* plain,QString* error);
+QByteArray encodeStore(const QByteArray&,Kind,const SecureBuffer& root,QString* error);
 QString legacyFileName(Kind);
 QString currentFileName(Kind);
 QString readableFileName(const QString& directory,Kind);

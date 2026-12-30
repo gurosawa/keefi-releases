@@ -1,5 +1,6 @@
 #include "keefi/PublicQuoteStream.h"
 #include "keefi/ExchangeIdentifiers.h"
+#include "keefi/PortfolioHistory.h"
 #include "keefi/TradingTypes.h"
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -65,6 +66,7 @@ struct PublicQuoteStream::Private {
     QString message;bool connected=false,connecting=false;int attempts=0;
     qint64 heardAt=0,openedAt=0,pingAt=0;
     quint64 streamEpoch=0;
+    std::function<qint64(qint64)> dayEndMs;
     Private(PublicQuoteStream* owner,Provider p,std::unique_ptr<PublicTickerSocket> s):q(owner),provider(p),socket(std::move(s)){clock.start();reconnect.setSingleShot(true);flush.setInterval(1000);flush.setTimerType(Qt::PreciseTimer);health.setInterval(1000);subscriptions.setSingleShot(true);subscriptions.setInterval(750);}
     void state(const QString& value){if(message!=value){message=value;emit q->changed();}}
     QString name()const{return provider==Provider::Upbit?QString("업비트"):QString("Binance");}
@@ -95,9 +97,11 @@ struct PublicQuoteStream::Private {
     }
     void fail(){
         if(markets.isEmpty()||reconnect.isActive())return;
-        connected=connecting=false;subscriptions.stop();subscribed.clear();socket->abort();pending.clear();health.stop();
-        const int delay=qMin(60000,1000*(1<<qMin(attempts++,6)));
-        state(name()+QString(" 시세 연결 끊김 · %1초 후 재연결 · 마지막 가격 시각 유지").arg(delay/1000));reconnect.start(delay);
+        connected=connecting=false;subscriptions.stop();subscribed.clear();socket->abort();health.stop();
+        const int delay=qMin(60000,1000*(1<<qMin(attempts++,6)));reconnect.start(delay);
+        // What came in before the break remains a price. It may be the last one of its day.
+        const auto received=pending.values();pending.clear();if(!received.isEmpty())emit q->ticks(received);
+        if(reconnect.isActive())state(name()+QString(" 시세 연결 끊김 · %1초 후 재연결 · 마지막 가격 시각 유지").arg(delay/1000));
     }
     void receive(const QByteArray& data){
         if(!connected||data.size()>MaxMessage)return;
@@ -130,16 +134,21 @@ struct PublicQuoteStream::Private {
             if(!decimal::positive(tick.previousClose)||!rate.match(tick.signedChangeRate).hasMatch())return;
         }else tick.signedChangeRate=binanceRollingChangeRate(quote.price,o.value("o").toString());
         heardAt=clock.elapsed();attempts=0;
+        // One order can trade at several prices within a millisecond. A connection names them in their order.
         const auto old=last.constFind(tick.market);
-        if(old!=last.cend()&&source<=old->quote.evidence.sourceTimeMs){
-            if(source==old->quote.evidence.sourceTimeMs&&decimal::normalize(quote.price)!=decimal::normalize(old->quote.price))fail();
-            return; // Duplicate/out-of-order data must not renew freshness.
-        }
-        last[tick.market]=tick;pending[tick.market]=tick;
+        if(old!=last.cend()&&!observedLater(quote,old->quote))return; // Duplicate/out-of-order data must not renew freshness.
+        last[tick.market]=tick;
+        // Within the same second the first price of a day would replace the last one of the day before unseen.
+        const auto known=[](const PublicTick& t){return qMax(t.quote.evidence.receivedAtMs,t.quote.evidence.sourceTimeMs);};
+        const auto waiting=pending.constFind(tick.market);QList<PublicTick> finished;
+        if(waiting!=pending.cend()&&known(tick)>dayEndMs(known(*waiting)-1)){finished=pending.values();pending.clear();}
+        pending[tick.market]=tick;
+        if(!finished.isEmpty())emit q->ticks(finished);
     }
 };
 PublicQuoteStream::PublicQuoteStream(Provider p,QObject* parent):PublicQuoteStream(p,std::make_unique<NetworkPublicSocket>(),parent){}
-PublicQuoteStream::PublicQuoteStream(Provider p,std::unique_ptr<PublicTickerSocket> s,QObject* parent):QObject(parent),d_(std::make_unique<Private>(this,p,std::move(s))){
+PublicQuoteStream::PublicQuoteStream(Provider p,std::unique_ptr<PublicTickerSocket> s,QObject* parent,std::function<qint64(qint64)> dayEndMs):QObject(parent),d_(std::make_unique<Private>(this,p,std::move(s))){
+    d_->dayEndMs=dayEndMs?std::move(dayEndMs):[](qint64 at){return portfolioHistoryDayStart(at)+86400000;};
     connect(d_->socket.get(),&PublicTickerSocket::connected,this,[this]{d_->ready();});
     connect(d_->socket.get(),&PublicTickerSocket::received,this,[this](const QByteArray& data){d_->receive(data);});
     connect(d_->socket.get(),&PublicTickerSocket::alive,this,[this]{if(d_->connected)d_->heardAt=d_->clock.elapsed();});

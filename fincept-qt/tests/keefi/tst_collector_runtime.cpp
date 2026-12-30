@@ -13,6 +13,9 @@
 #include <QTimeZone>
 #include <QTimer>
 #include <functional>
+#ifdef Q_OS_UNIX
+#  include <sys/resource.h>
+#endif
 
 using namespace keefi;
 
@@ -192,6 +195,26 @@ qint64 duplicates(const CollectorRuntime& runtime, const QString& venue) {
 class CollectorRuntimeTests final : public QObject {
     Q_OBJECT
   private slots:
+    void localProcessSummaryUsesSecondsAndBytes() {
+        Harness h;
+        QVERIFY(h.directory.isValid());
+        CollectorRuntime runtime(h.options(), h.dependencies());
+#ifdef Q_OS_UNIX
+        rusage before{};
+        QCOMPARE(getrusage(RUSAGE_SELF, &before), 0);
+#endif
+        const auto summary = runtime.summary();
+        QVERIFY(summary.value("cpuUserSeconds").toDouble(-1) >= 0);
+        QVERIFY(summary.value("cpuSystemSeconds").toDouble(-1) >= 0);
+        const auto peak = summary.value("maxResidentBytes").toInteger();
+        QVERIFY(peak > 0);
+#ifdef Q_OS_LINUX
+        QVERIFY(peak >= qint64(before.ru_maxrss) * 1024);
+        QCOMPARE(peak % 1024, 0);
+#elif defined(Q_OS_MACOS)
+        QVERIFY(peak >= before.ru_maxrss);
+#endif
+    }
     void failedFxAppendIsRetriedByTheNextRequest_data() {
         QTest::addColumn<bool>("ecb");
         QTest::newRow("ECB dates and ten-minute storage retry") << true;

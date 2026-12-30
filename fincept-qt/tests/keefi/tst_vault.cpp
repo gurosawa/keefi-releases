@@ -1703,6 +1703,352 @@ class VaultTests final : public QObject {
         QVERIFY(vault.accounts().isEmpty());
         QCOMPARE(read(vault.filePath()), initial);
     }
+
+    void renameAccountUpdatesSingleAliasPreservesFormatAndReopens() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rename-vault.bin");
+        Vault vault(path);
+        AccountModel model(&vault);
+        QString error;
+        QVERIFY2(vault.create(Password, &error), qPrintable(error));
+        auto upbit = record();
+        upbit.alias = QStringLiteral("기존 업비트 계좌");
+        auto okx = okxVaultAccount();
+        okx.alias = QStringLiteral("유지할 OKX 계좌");
+        QVERIFY2(vault.addAccount(upbit, credentials(), StorageMode::EncryptedVault, &error), qPrintable(error));
+        QVERIFY2(vault.addAccount(okx, okxVaultCredentials(), StorageMode::EncryptedVault, &error), qPrintable(error));
+        const QJsonArray pending{pendingOrder("BTCUSDT")};
+        QVERIFY2(vault.setPendingOperations(pending, &error), qPrintable(error));
+        QByteArray ledgerKey;
+        QVERIFY2(vault.withAssetsLedgerKey(true, [&](const SecureBuffer& key) {
+            ledgerKey = QByteArray(reinterpret_cast<const char*>(key.data()), key.size());
+        }, &error), qPrintable(error));
+
+        const auto originalUpbit = vault.accounts().at(0);
+        const auto originalOkx = vault.accounts().at(1);
+        const QByteArray before = read(path);
+        QSignalSpy aliasChanged(&vault, &Vault::accountAliasChanged);
+        QSignalSpy accountsChanged(&vault, &Vault::accountsChanged);
+        QSignalSpy stateChanged(&vault, &Vault::stateChanged);
+        QSignalSpy aboutToLock(&vault, &Vault::aboutToLock);
+        QSignalSpy locked(&vault, &Vault::locked);
+
+        error = QStringLiteral("stale error");
+        const QString renamed = QStringLiteral("내 업비트 · 현물 (메인)");
+        QVERIFY2(vault.renameAccount(originalUpbit.id, renamed, &error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QVERIFY(vault.isUnlocked());
+        QCOMPARE(aliasChanged.count(), 1);
+        QCOMPARE(accountsChanged.count(), 0);
+        QCOMPARE(stateChanged.count(), 0);
+        QCOMPARE(aboutToLock.count(), 0);
+        QCOMPARE(locked.count(), 0);
+        QCOMPARE(model.rowCount(), 2);
+        const auto afterUpbit = model.recordAt(0);
+        const auto afterOkx = model.recordAt(1);
+        QCOMPARE(afterUpbit.alias, renamed);
+        QCOMPARE(afterUpbit.id, originalUpbit.id);
+        QCOMPARE(afterUpbit.provider, originalUpbit.provider);
+        QCOMPARE(afterUpbit.environment, originalUpbit.environment);
+        QCOMPARE(afterUpbit.market, originalUpbit.market);
+        QCOMPARE(afterUpbit.currency, originalUpbit.currency);
+        QCOMPARE(afterUpbit.storageMode, originalUpbit.storageMode);
+        QCOMPARE(afterUpbit.connectionState, originalUpbit.connectionState);
+        QCOMPARE(afterUpbit.permissionState, originalUpbit.permissionState);
+        QCOMPARE(afterUpbit.readOnly, originalUpbit.readOnly);
+        QCOMPARE(afterUpbit.region, originalUpbit.region);
+        QCOMPARE(afterUpbit.credentialRef, originalUpbit.credentialRef);
+        QCOMPARE(afterOkx.alias, originalOkx.alias);
+        QCOMPARE(afterOkx.region, QStringLiteral("global"));
+        QCOMPARE(afterOkx.credentialRef, originalOkx.credentialRef);
+
+        const QByteArray after = read(path);
+        QVERIFY(after != before);
+        // Header magic, version, KDF/AEAD params, identity scheme, and salt stay identical; nonce rotates.
+        QCOMPARE(after.left(44), before.left(44));
+        QVERIFY(after.mid(44, 24) != before.mid(44, 24));
+        QVERIFY(!after.contains(renamed.toUtf8()));
+        QVERIFY(!after.contains(originalUpbit.alias.toUtf8()));
+        QVERIFY(!after.contains(FakeKey.toUtf8()));
+        QVERIFY(!after.contains(FakeSecret.toUtf8()));
+        QVERIFY(!after.contains(Password.toUtf8()));
+
+        // Exact 80-code-unit boundaries (Hangul and supplementary UTF-16 pairs) succeed.
+        const QString maxHangul(80, QChar(0xac00));
+        QVERIFY2(vault.renameAccount(originalUpbit.id, maxHangul, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().at(0).alias, maxHangul);
+        const QString maxSupplementary = QStringLiteral("\U00010400").repeated(40);
+        QCOMPARE(maxSupplementary.size(), 80);
+        QVERIFY2(vault.renameAccount(originalUpbit.id, maxSupplementary), "null error pointer must work");
+        QCOMPARE(vault.accounts().at(0).alias, maxSupplementary);
+        QVERIFY2(vault.renameAccount(originalUpbit.id, renamed, &error), qPrintable(error));
+
+        // Renaming to the exact same alias performs no write and emits no signals.
+        const QByteArray beforeSame = read(path);
+        aliasChanged.clear();
+        accountsChanged.clear();
+        stateChanged.clear();
+        error = QStringLiteral("stale error");
+        QVERIFY2(vault.renameAccount(originalUpbit.id, renamed, &error), qPrintable(error));
+        QVERIFY(error.isEmpty());
+        QCOMPARE(read(path), beforeSame);
+        QCOMPARE(aliasChanged.count(), 0);
+        QCOMPARE(accountsChanged.count(), 0);
+        QCOMPARE(stateChanged.count(), 0);
+
+        vault.lock();
+        QVERIFY2(vault.unlock(Password, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().size(), 2);
+        QCOMPARE(vault.accounts().at(0).alias, renamed);
+        QCOMPARE(vault.accounts().at(1).alias, originalOkx.alias);
+        QCOMPARE(vault.accounts().at(1).region, QStringLiteral("global"));
+        QCOMPARE(vault.pendingOperations(), pending);
+        bool upbitMatched = false, okxMatched = false;
+        QVERIFY(vault.withCredentials(originalUpbit.id, [&](const CredentialSet& fields) {
+            upbitMatched = equalSecret(fields, "access_key", FakeKey) && equalSecret(fields, "secret", FakeSecret);
+        }, &error));
+        QVERIFY(vault.withCredentials(originalOkx.id, [&](const CredentialSet& fields) {
+            okxMatched = equalSecret(fields, "api_key", FakeKey) && equalSecret(fields, "secret", FakeSecret) &&
+                equalSecret(fields, "passphrase", "FAKE_OKX_PASSPHRASE_ONLY");
+        }, &error));
+        QVERIFY(upbitMatched);
+        QVERIFY(okxMatched);
+        QVERIFY(vault.withAssetsLedgerKey(false, [&](const SecureBuffer& key) {
+            QCOMPARE(QByteArray(reinterpret_cast<const char*>(key.data()), key.size()), ledgerKey);
+        }, &error));
+
+        // Same-name no-op on an older readable payload schema does not rewrite the file.
+        QTemporaryDir legacyDir;
+        const QString legacyPath = legacyDir.filePath("legacy-schema6.bin");
+        Vault legacySource(legacyDir.filePath("source.bin"));
+        QVERIFY(legacySource.create(Password));
+        QVERIFY(legacySource.addAccount(record(), credentials(), StorageMode::EncryptedVault));
+        const QString legacyId = legacySource.accounts().first().id;
+        const QString legacyAlias = legacySource.accounts().first().alias;
+        legacySource.lock();
+        const QByteArray schemaSix = rewriteFakeMetadata(read(legacySource.filePath()), [](QJsonObject& root) {
+            root["schema_version"] = 6;
+        });
+        QVERIFY(!schemaSix.isEmpty());
+        QVERIFY(write(legacyPath, schemaSix));
+        QFile::setPermissions(legacyPath, QFile::ReadOwner | QFile::WriteOwner);
+        Vault legacyVault(legacyPath);
+        QVERIFY(legacyVault.unlock(Password));
+        QVERIFY(legacyVault.renameAccount(legacyId, legacyAlias, &error));
+        QCOMPARE(read(legacyPath), schemaSix);
+    }
+
+    void renameAccountRejectsInvalidInputsAndLockedState() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rename-invalid.bin");
+        Vault vault(path);
+        QString error;
+        QVERIFY2(vault.create(Password, &error), qPrintable(error));
+        QVERIFY2(vault.addAccount(record(), credentials(), StorageMode::EncryptedVault, &error), qPrintable(error));
+        const QString id = vault.accounts().first().id;
+        const QString originalAlias = vault.accounts().first().alias;
+        const QByteArray before = read(path);
+        QSignalSpy aliasChanged(&vault, &Vault::accountAliasChanged);
+        QSignalSpy accountsChanged(&vault, &Vault::accountsChanged);
+        QSignalSpy stateChanged(&vault, &Vault::stateChanged);
+
+        const QList<QPair<const char*, QString>> invalidAliases{
+            {"empty", QString()},
+            {"spaces-only", QStringLiteral("   ")},
+            {"unicode-space-only", QStringLiteral("\u3000\u00a0")},
+            {"leading-space", QStringLiteral(" 새 별칭")},
+            {"trailing-space", QStringLiteral("새 별칭 ")},
+            {"leading-unicode-space", QStringLiteral("\u3000새 별칭")},
+            {"trailing-unicode-space", QStringLiteral("새 별칭\u3000")},
+            {"nul-control", QStringLiteral("새") + QChar(0) + QStringLiteral("별칭")},
+            {"newline-control", QStringLiteral("새\n별칭")},
+            {"carriage-return-control", QStringLiteral("새\r별칭")},
+            {"tab-control", QStringLiteral("새\t별칭")},
+            {"delete-control", QStringLiteral("새") + QChar(0x7f) + QStringLiteral("별칭")},
+            {"c1-control", QStringLiteral("새") + QChar(0x85) + QStringLiteral("별칭")},
+            {"line-separator", QStringLiteral("새\u2028별칭")},
+            {"paragraph-separator", QStringLiteral("새\u2029별칭")},
+            {"zero-width-format", QStringLiteral("\u200b")},
+            {"bidi-format", QStringLiteral("새\u202e별칭")},
+            {"unpaired-high-surrogate", QStringLiteral("새") + QChar(0xd800)},
+            {"unpaired-low-surrogate", QStringLiteral("새") + QChar(0xdc00)},
+            {"high-surrogate-and-ascii", QString(QChar(0xd800)) + QStringLiteral("별칭")},
+            {"over-80-ascii", QString(81, QChar('a'))},
+            {"over-80-hangul", QString(81, QChar(0xac00))},
+            {"over-80-utf16-surrogates", QStringLiteral("\U00010400").repeated(41)},
+        };
+        for (const auto& [label, candidate] : invalidAliases) {
+            error.clear();
+            QVERIFY2(!vault.renameAccount(id, candidate, &error), label);
+            QVERIFY2(!error.isEmpty(), label);
+            QVERIFY2(vault.isUnlocked(), label);
+            QCOMPARE(vault.accounts().first().alias, originalAlias);
+            QCOMPARE(read(path), before);
+            QCOMPARE(accountsChanged.count(), 0);
+            QCOMPARE(stateChanged.count(), 0);
+        }
+
+        // Unknown and empty IDs are rejected without modifying the vault.
+        for (const auto& missingId : {QString(), QUuid::createUuid().toString(QUuid::WithoutBraces)}) {
+            error.clear();
+            QVERIFY(!vault.renameAccount(missingId, QStringLiteral("존재하지 않는 ID"), &error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(vault.isUnlocked());
+            QCOMPARE(vault.accounts().first().alias, originalAlias);
+            QCOMPARE(read(path), before);
+            QCOMPARE(accountsChanged.count(), 0);
+            QCOMPARE(stateChanged.count(), 0);
+        }
+
+        // Locked vault rejects both rename and same-name calls without writing or signaling.
+        vault.lock();
+        aliasChanged.clear();
+        accountsChanged.clear();
+        stateChanged.clear();
+        for (const auto& candidate : {QStringLiteral("잠금 중 변경"), originalAlias}) {
+            error.clear();
+            QVERIFY(!vault.renameAccount(id, candidate, &error));
+            QVERIFY(!error.isEmpty());
+            QVERIFY(!vault.isUnlocked());
+            QCOMPARE(read(path), before);
+            QCOMPARE(accountsChanged.count(), 0);
+            QCOMPARE(stateChanged.count(), 0);
+        }
+
+        QVERIFY2(vault.unlock(Password, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().first().alias, originalAlias);
+    }
+
+    void renameAccountPreservesSharedCredentialsAndOtherMarketAlias() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rename-shared.bin");
+        Vault vault(path);
+        QString error;
+        QVERIFY2(vault.create(Password, &error), qPrintable(error));
+        auto spotRecord = binanceRecord("spot");
+        spotRecord.alias = QStringLiteral("원래 바이낸스 현물");
+        QVERIFY2(vault.addAccount(spotRecord, binanceCredentials(), StorageMode::EncryptedVault, &error), qPrintable(error));
+        const auto spot = vault.accounts().first();
+
+        auto futuresRecord = binanceRecord("usdm_futures");
+        futuresRecord.alias = QStringLiteral("원래 바이낸스 선물");
+        QVERIFY2(vault.addAccountUsingCredentials(futuresRecord, spot.id, &error), qPrintable(error));
+        const auto futures = vault.accounts().last();
+        QCOMPARE(spot.credentialRef, futures.credentialRef);
+        QCOMPARE(vault.credentialUsers(spot.id).size(), 2);
+
+        QSignalSpy aliasChanged(&vault, &Vault::accountAliasChanged);
+        QSignalSpy accountsChanged(&vault, &Vault::accountsChanged);
+        QSignalSpy stateChanged(&vault, &Vault::stateChanged);
+        const QString nextSpotAlias = QStringLiteral("변경한 바이낸스 현물");
+        QVERIFY2(vault.renameAccount(spot.id, nextSpotAlias, &error), qPrintable(error));
+        QCOMPARE(aliasChanged.count(), 1);
+        QCOMPARE(accountsChanged.count(), 0);
+        QCOMPARE(stateChanged.count(), 0);
+        QCOMPARE(vault.accounts().at(0).alias, nextSpotAlias);
+        QCOMPARE(vault.accounts().at(1).alias, futuresRecord.alias);
+        QCOMPARE(vault.accounts().at(0).credentialRef, spot.credentialRef);
+        QCOMPARE(vault.accounts().at(1).credentialRef, spot.credentialRef);
+        QCOMPARE(vault.credentialUsers(spot.id).size(), 2);
+        QCOMPARE(vault.credentialUsers(futures.id).size(), 2);
+
+        QJsonObject metadata;
+        quint32 frames = 0;
+        QVERIFY(!rewriteFakeMetadata(read(path), [&](QJsonObject& root) { metadata = root; }, Password, &frames).isEmpty());
+        QCOMPARE(metadata["accounts"].toArray().size(), 2);
+        QCOMPARE(metadata["credential_sets"].toArray().size(), 1);
+        QCOMPARE(frames, quint32(1));
+
+        for (const auto& accountId : {spot.id, futures.id}) {
+            bool matched = false;
+            QVERIFY(vault.withCredentials(accountId, [&](const CredentialSet& values) {
+                matched = equalSecret(values, "api_key", FakeKey) && equalSecret(values, "secret", FakeSecret);
+            }, &error));
+            QVERIFY(matched);
+        }
+
+        const QString nextFuturesAlias = QStringLiteral("변경한 바이낸스 선물");
+        QVERIFY2(vault.renameAccount(futures.id, nextFuturesAlias, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().at(0).alias, nextSpotAlias);
+        QCOMPARE(vault.accounts().at(1).alias, nextFuturesAlias);
+
+        vault.lock();
+        QVERIFY2(vault.unlock(Password, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().size(), 2);
+        QCOMPARE(vault.accounts().at(0).alias, nextSpotAlias);
+        QCOMPARE(vault.accounts().at(1).alias, nextFuturesAlias);
+        QCOMPARE(vault.accounts().at(0).credentialRef, spot.credentialRef);
+        QCOMPARE(vault.accounts().at(1).credentialRef, spot.credentialRef);
+        QCOMPARE(vault.credentialUsers(spot.id).size(), 2);
+        frames = 0;
+        QVERIFY(!rewriteFakeMetadata(read(path), [&](QJsonObject& root) { metadata = root; }, Password, &frames).isEmpty());
+        QCOMPARE(metadata["credential_sets"].toArray().size(), 1);
+        QCOMPARE(frames, quint32(1));
+        for (const auto& accountId : {spot.id, futures.id}) {
+            bool matched = false;
+            QVERIFY(vault.withCredentials(accountId, [&](const CredentialSet& values) {
+                matched = equalSecret(values, "api_key", FakeKey) && equalSecret(values, "secret", FakeSecret);
+            }, &error));
+            QVERIFY(matched);
+        }
+    }
+
+    void renameAccountLocksOnSaveFailureAndPreservesCiphertext() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath("rename-failure.bin");
+        Vault vault(path);
+        QString error;
+        QVERIFY2(vault.create(Password, &error), qPrintable(error));
+        QVERIFY2(vault.addAccount(record(), credentials(), StorageMode::EncryptedVault, &error), qPrintable(error));
+        const QString id = vault.accounts().first().id;
+        const QString originalAlias = vault.accounts().first().alias;
+
+        // External ciphertext rewrite changes digest before save: refuse, lock, preserve disk bytes.
+        const QByteArray external = rewriteFakeMetadata(read(path), [](QJsonObject&) {});
+        QVERIFY(!external.isEmpty());
+        QVERIFY(write(path, external));
+        QSignalSpy aboutToLock(&vault, &Vault::aboutToLock);
+        QSignalSpy accountsChanged(&vault, &Vault::accountsChanged);
+        QSignalSpy stateChanged(&vault, &Vault::stateChanged);
+        QSignalSpy locked(&vault, &Vault::locked);
+
+        QVERIFY(!vault.renameAccount(id, QStringLiteral("저장 실패해야 할 별칭"), &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!error.contains(FakeKey));
+        QVERIFY(!error.contains(FakeSecret));
+        QVERIFY(!error.contains(Password));
+        QVERIFY(!vault.isUnlocked());
+        QVERIFY(vault.accounts().isEmpty());
+        QCOMPARE(aboutToLock.count(), 1);
+        QCOMPARE(accountsChanged.count(), 1);
+        QCOMPARE(stateChanged.count(), 1);
+        QCOMPARE(locked.count(), 1);
+        QCOMPARE(read(path), external);
+
+        QVERIFY2(vault.unlock(Password, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().first().alias, originalAlias);
+
+#ifdef Q_OS_UNIX
+        const QByteArray beforeFault = read(path);
+        QSignalSpy faultLocked(&vault, &Vault::locked);
+        QVERIFY(QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::ExeOwner));
+        const bool renamed = vault.renameAccount(id, QStringLiteral("권한 실패 별칭"), &error);
+        // Always restore synthetic directory permissions for cleanup.
+        QVERIFY(QFile::setPermissions(dir.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QVERIFY(!renamed);
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!vault.isUnlocked());
+        QVERIFY(vault.accounts().isEmpty());
+        QCOMPARE(faultLocked.count(), 1);
+        QCOMPARE(read(path), beforeFault);
+        QVERIFY2(vault.unlock(Password, &error), qPrintable(error));
+        QCOMPARE(vault.accounts().first().alias, originalAlias);
+#endif
+    }
 };
 
 } // namespace keefi

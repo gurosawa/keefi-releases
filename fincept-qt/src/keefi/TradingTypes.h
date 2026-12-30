@@ -31,7 +31,8 @@ enum class Operation { Time, Markets, Rules, Quote, Depth, Reference, AveragePri
     History, QueryOrder, TestOrder, PlaceOrder, CancelOrder, AmendOrder,
     Authenticate, Accounts, Holdings, BuyingPower, SellableQuantity, Commissions, PriceLimits, TradingSchedule,
     AccountConfig, FundingBalance, FxUsd, FxUsdt, Positions, SymbolConfig, LeverageBrackets, MarkPrice,
-    ApiRestrictions, TradingStatus, AlgoOpenOrders, AlgoHistory, AlgoQueryOrder, AlgoCancelOrder, AmendHistory, OrderList, Income, EarnRead, FundFlowRead };
+    ApiRestrictions, TradingStatus, AlgoOpenOrders, AlgoHistory, AlgoQueryOrder, AlgoCancelOrder, AmendHistory, OrderList, Income, EarnRead, FundFlowRead,
+    FillHistory, ReportIncome, FundingHistory };
 bool isMutation(Operation operation);
 QString operationName(Operation operation);
 enum class OrderQuantityMode { Exact, AllRemaining };
@@ -68,6 +69,7 @@ struct OrderInput {
     bool cancelReplace = false; // Explicit Binance Spot cancel-and-new intent; new quantity excludes prior fills.
     QString orderListId;
     bool brokerConditional=false; // Native domestic conditional ID, separate from ordinary orders.
+    QString historyInstrumentType, historySubtype; // Fixed OKX read filters.
 };
 struct RequestSpec {
     Operation operation = Operation::Time;

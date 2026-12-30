@@ -3,6 +3,7 @@
 #include "keefi/KeefiFonts.h"
 #include "keefi/KeefiVisuals.h"
 #include "keefi/Motion.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/TradingTypes.h"
 #include <QAbstractAnimation>
 #include <QHideEvent>
@@ -74,7 +75,7 @@ void PortfolioAllocation::setGroups(const QList<PortfolioGroupView>& groups, con
     setAccessibleName(tr("전체 자산 비중"));
     setAccessibleDescription(descriptions.join(", "));
     updateHeight();
-    setToolTip(tr("전체 계좌의 평가가 확인된 보유 자산 기준입니다. 미평가·참고 평가·부채·포지션 명목금액은 제외합니다.\n") + descriptions.join('\n'));
+    setToolTip(plainToolTip(tr("전체 계좌의 평가가 확인된 보유 자산 기준입니다. 미평가·참고 평가·부채·포지션 명목금액은 제외합니다.\n") + descriptions.join('\n')));
     update();
 }
 

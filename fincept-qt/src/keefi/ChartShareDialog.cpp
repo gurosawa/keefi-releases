@@ -1,4 +1,6 @@
 #include "keefi/ChartShareDialog.h"
+#include "keefi/ActionControls.h"
+#include "keefi/DialogSizing.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/LedgerTextLabel.h"
@@ -34,7 +36,10 @@ struct ChartShareDialog::Private {
         preview->setAccessibleDescription(rendered.publicCaptions.join('\n'));
     }
     void controls(){
-        if(save)save->setEnabled(!saving&&canSave());
+        if (save) {
+            setActionProgress(save, saving, QObject::tr("PNG 저장"), QObject::tr("저장 중…"));
+            save->setEnabled(!saving && canSave());
+        }
         if(drawings)drawings->setEnabled(!saving&&available()&&!snapshot.drawings.isEmpty());
     }
     void refresh(){
@@ -75,13 +80,14 @@ struct ChartShareDialog::Private {
 };
 ChartShareDialog::ChartShareDialog(ChartShareSnapshot snapshot,ChartShareOptions options,QWidget* parent)
     :QDialog(parent),d_(std::make_unique<Private>()){
-    d_->q=this;d_->snapshot=std::move(snapshot);d_->options=options;setObjectName("chartShareDialog");setWindowTitle(tr("자랑 카드 · 로컬 PNG"));resize(900,740);
+    d_->q=this;d_->snapshot=std::move(snapshot);d_->options=options;setObjectName("chartShareDialog");setWindowTitle(tr("자랑 카드 · 로컬 PNG"));
+    resize(dialogSizeForScreen(parent ? parent : this, QSize(900, 740)));
     auto* layout=new QVBoxLayout(this);
     auto* privacy=new QLabel(tr("계좌 금액·수량 제외 · 로컬 저장만"),this);privacy->setObjectName("chartSharePrivacy");privacy->setTextFormat(Qt::PlainText);privacy->setFont(KeefiFonts::font(FontRole::Caption12));layout->addWidget(privacy);
-    auto* preview=new QLabel(this);d_->preview=preview;preview->setObjectName("chartSharePreview");preview->setAccessibleName(tr("공개 차트 PNG 미리보기"));preview->setAlignment(Qt::AlignCenter);preview->setMinimumSize(640,400);preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);layout->addWidget(preview,1);
+    auto* preview=new QLabel(this);d_->preview=preview;preview->setObjectName("chartSharePreview");preview->setAccessibleName(tr("공개 차트 PNG 미리보기"));preview->setAlignment(Qt::AlignCenter);preview->setMinimumSize(220,100);preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);layout->addWidget(preview,1);
     auto* status=new LedgerTextLabel(FontRole::Secondary14,this);d_->status=status;status->setObjectName("chartShareStatus");status->setTextFormat(Qt::PlainText);status->setWordWrap(true);layout->addWidget(status);
     auto* drawings=new LocalCheckBox(tr("저장한 공개 그림 포함"),this);d_->drawings=drawings;drawings->setObjectName("chartShareDrawings");drawings->setMinimumSize(44,44);drawings->setProperty("fullRowTarget",true);drawings->setChecked(options.includePublicDrawings);drawings->setToolTip(d_->snapshot.drawings.isEmpty()?tr("포함할 수 있는 저장된 공개 그림이 없습니다."):tr("직접 켠 경우에만 이 공개 그림을 카드에 포함합니다."));layout->addWidget(drawings);
-    auto* actions=new QHBoxLayout;actions->addStretch();auto* save=new QPushButton(tr("PNG 저장"),this);d_->save=save;save->setObjectName("chartShareSave");save->setMinimumSize(44,44);actions->addWidget(save);
+    auto* actions=new QHBoxLayout;actions->addStretch();auto* save=new QPushButton(tr("PNG 저장"),this);d_->save=save;save->setObjectName("chartShareSave");setActionRole(save, ActionRole::Primary);save->setMinimumSize(44,44);actions->addWidget(save);
     auto* close=new QPushButton(tr("닫기"),this);close->setObjectName("chartShareClose");close->setMinimumSize(44,44);actions->addWidget(close);layout->addLayout(actions);connect(close,&QPushButton::clicked,this,&QDialog::reject);
     connect(save,&QPushButton::clicked,this,[this]{d_->saveClicked();});
     connect(drawings,&QCheckBox::toggled,this,[this](bool enabled){

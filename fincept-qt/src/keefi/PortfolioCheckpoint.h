@@ -1,5 +1,6 @@
 #pragma once
 #include "keefi/AssetValuation.h"
+#include <QMap>
 
 namespace keefi {
 // Identifies the valuation rules both ends of a comparison are recomputed with.
@@ -21,6 +22,27 @@ struct PortfolioCheckpoint {
     QString policyVersion, reason;
     AssetValuationResult valuation;
     QList<AssetSnapshot> usedSnapshots; // Exact filtered inputs; private, owner-memory only.
+};
+
+// A request waits ten seconds at most. A reply is assumed to be this old where
+// nobody noted when it was asked for.
+constexpr qint64 ReplyMarginMs = 11000;
+// The clocks of the exchange and of this computer may differ by this much.
+constexpr qint64 ClockMarginMs = 2000;
+// Every time at which a part of this balance was read or reported. Empty for
+// an unfinished read.
+struct ReadSpan {
+    qint64 first = 0, last = 0;
+};
+std::optional<ReadSpan> readSpan(const AssetSnapshot&);
+// Balances read on either side of the last KST midnight and the last prices
+// before it. Kept in memory until the next midnight, lock or account change.
+struct DayClose {
+    qint64 atMs = 0;
+    QList<AssetSnapshot> before, after; // `after` was asked for only once the day had ended.
+    QMap<QString, qint64> asked;        // When, by the clock of this computer. By snapshot id.
+    QList<AssetQuote> quotes;
+    bool clockChanged = false; // The clock was corrected or the computer slept around that midnight.
 };
 
 // Every selected connection needs a complete snapshot taken at or before timeMs,

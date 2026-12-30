@@ -1,4 +1,6 @@
 #include "keefi/RecordTransferDialog.h"
+#include "keefi/PressRevealButton.h"
+#include <QTabWidget>
 #include "keefi/RecordTransfer.h"
 #include "keefi/AssetsLedger.h"
 #include "keefi/PortfolioController.h"
@@ -7,6 +9,9 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
+#include <QPointer>
+#include <QTimer>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
@@ -45,6 +50,115 @@ bool package(Vault& vault,AssetsLedger* ledger,const QString& path,int count=1){
 class RecordTransferWindowTest final:public QObject {
     Q_OBJECT
 private slots:
+    void lockRevokesFilePickersAndInputHistory_data() {
+        QTest::addColumn<bool>("exporting");
+        QTest::newRow("export") << true;
+        QTest::newRow("import") << false;
+    }
+    void lockRevokesFilePickersAndInputHistory() {
+        QFETCH(bool, exporting);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Vault vault(dir.filePath("test-vault"));
+        QVERIFY(vault.create(Password));
+        RecordTransferDialog dialog(vault, nullptr, nullptr);
+        dialog.openRecords();
+        dialog.findChild<QTabWidget*>()->setCurrentIndex(exporting ? 0 : 1);
+        auto* choose = button(dialog, exporting ? "chooseRecordExportPath" : "chooseRecordImportPath");
+        auto* field = dialog.findChild<QLineEdit*>(exporting ? "exportRecordPath" : "importRecordPath");
+        QVERIFY(choose && field);
+        const auto sample = dir.filePath("synthetic.keefirtx");
+        if (!exporting) {
+            QFile fake(sample);
+            QVERIFY(fake.open(QIODevice::WriteOnly));
+            QVERIFY(fake.write("NOT_A_PACKAGE") > 0);
+        }
+        field->setText(dir.filePath("previous.keefirtx"));
+        bool picked = false, dismissed = false;
+        const bool nonNative = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        QTimer::singleShot(0, &dialog, [&] {
+            QPointer<QFileDialog> picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!picker) return;
+            picker->setDirectory(dir.path());
+            picker->selectFile(sample);
+            picked = true;
+            vault.lock();
+            dismissed = !picker || !picker->isVisible();
+            if (picker && picker->isVisible())
+                QMetaObject::invokeMethod(picker, "accept");
+            else if (picker)
+                emit picker->filesSelected({sample});
+            if (picker && picker->isVisible()) picker->reject();
+        });
+        choose->click();
+        QCoreApplication::processEvents();
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, nonNative);
+        QVERIFY(picked);
+        QVERIFY(field->text().isEmpty());
+        QVERIFY(!field->isUndoAvailable());
+        QVERIFY(dismissed);
+        QVERIFY(!choose->isEnabled());
+        for (auto* name : {"exportRecordPassword", "exportRecordConfirm", "importRecordPassword", "importRecordPath",
+                           "exportRecordPath"}) {
+            auto* edit = dialog.findChild<QLineEdit*>(name);
+            QVERIFY(edit && !edit->isEnabled() && edit->text().isEmpty() && !edit->isUndoAvailable());
+        }
+        QCOMPARE(QFile::exists(sample), !exporting);
+        QVERIFY(vault.unlock(Password));
+        QVERIFY(field->isEnabled() && choose->isEnabled());
+        QVERIFY(field->text().isEmpty());
+
+        choose->click();
+        QPointer<QFileDialog> next = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        QVERIFY(next && next->isVisible());
+        QCOMPARE(next->fileMode(), exporting ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
+        next->setDirectory(dir.path());
+        next->selectFile(sample);
+        QVERIFY(QMetaObject::invokeMethod(next, "accept"));
+        QCOMPARE(field->text(), sample);
+        QCOMPARE(QFile::exists(sample), !exporting);
+        choose->click();
+        QPointer<QFileDialog> pending = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        QVERIFY(pending && pending->isVisible());
+        dialog.reject();
+        QVERIFY(!pending || !pending->isVisible());
+        if (pending) emit pending->finished(QDialog::Accepted);
+        QVERIFY(field->text().isEmpty() && !field->isUndoAvailable());
+        vault.lock();
+        QVERIFY(field->text().isEmpty() && !field->isUndoAvailable());
+    }
+
+    void passwordPreviewIsTransientAndRevokedOnLock() {
+        QTemporaryDir dir;
+        Vault vault(dir.filePath("fake-transfer"));
+        QVERIFY(vault.create(Password));
+        RecordTransferDialog dialog(vault, nullptr, nullptr);
+        dialog.openRecords();
+        auto* tabs = dialog.findChild<QTabWidget*>();
+        QVERIFY(tabs);
+        for (const auto* name : {"exportRecordPassword", "exportRecordConfirm", "importRecordPassword"}) {
+            tabs->setCurrentIndex(QString::fromLatin1(name).startsWith("import") ? 1 : 0);
+            auto* field = dialog.findChild<QLineEdit*>(name);
+            auto* reveal = dialog.findChild<PressRevealButton*>(QString::fromLatin1(name) + "Reveal");
+            QVERIFY(field && reveal);
+            field->setText(Password);
+            QCOMPARE(field->echoMode(), QLineEdit::Password);
+            QTest::keyPress(reveal, Qt::Key_Space);
+            QCOMPARE(field->echoMode(), QLineEdit::Normal);
+            QTest::keyRelease(reveal, Qt::Key_Space);
+            QCOMPARE(field->echoMode(), QLineEdit::Password);
+        }
+        auto* reveal = dialog.findChild<PressRevealButton*>("importRecordPasswordReveal");
+        QTest::keyPress(reveal, Qt::Key_Return);
+        QVERIFY(reveal->revealing());
+        vault.lock();
+        QVERIFY(!reveal->revealing());
+        for (auto* field : dialog.findChildren<QLineEdit*>()) {
+            QVERIFY(field->text().isEmpty());
+            QVERIFY(!field->isUndoAvailable());
+        }
+    }
     void prepareAndImportRequireExplicitButtons(){
         QTemporaryDir dir;Vault vault(dir.filePath("vault"));QVERIFY(vault.create(Password));
         RecordTransfer probe(vault);const auto vaultBefore=bytes(vault.filePath());RecordTransferDialog dialog(vault,nullptr,nullptr);dialog.openRecords();
@@ -54,6 +168,7 @@ private slots:
         button(dialog,"prepareRecordTransfer")->click();QVERIFY(probe.exists());QVERIFY(button(dialog,"submitRecordImport")->isEnabled());
         auto* label=dialog.findChild<QLabel*>("recordTransferScope");QCOMPARE(label->textFormat(),Qt::PlainText);
         QVERIFY(label->text().contains("시세 캐시"));QVERIFY(label->text().contains("수동 보정"));
+        QVERIFY(label->text().contains("매매일지·복기·사진"));
         dialog.close();QVERIFY(dialog.findChild<QLineEdit*>("importRecordPassword")->text().isEmpty());vault.lock();
     }
     void uiRoundTripPaginatesAndShowsDuplicatesWithoutChangingActiveState(){
@@ -110,11 +225,19 @@ private slots:
             if(!vault.isUnlocked())QVERIFY(vault.unlock(Password));RecordTransferDialog dialog(vault,&portfolio,nullptr);dialog.openRecords();button(dialog,"prepareRecordTransfer")->click();
             const auto path=dir.filePath(QString("cancel-export-%1.keefirtx").arg(boundary));exportInput(dialog,path);button(dialog,"submitRecordExport")->click();
             if(boundary==0)button(dialog,"cancelRecordTransfer")->click();else if(boundary==1)vault.lock();else dialog.close();
-            QVERIFY(dialog.findChild<QLineEdit*>("exportRecordPassword")->text().isEmpty());QTest::qWait(1000);
+            QVERIFY(dialog.findChild<QLineEdit*>("exportRecordPassword")->text().isEmpty());
+            QVERIFY(!button(dialog, "cancelRecordTransfer")->isEnabled());
+            QVERIFY(status(dialog)->text().contains("취소") || status(dialog)->text().contains("잠금"));
+            const bool stoppedBeforeWrite = status(dialog)->text().contains("파일이 없습니다");
+            if (stoppedBeforeWrite) QVERIFY(!QFile::exists(path));
+            QTest::qWait(1000);
+            if (stoppedBeforeWrite) QVERIFY(!QFile::exists(path));
             if(QFile::exists(path)){
                 QVERIFY(status(dialog)->text().contains("파일이 남아"));const auto ciphertext=bytes(path);QVERIFY(ciphertext.startsWith("KEEFIRTX"));QVERIFY(!ciphertext.contains("FAKE_CREDENTIAL_SCOPE"));
                 RecordTransferBundle bundle;auto password=SecureBuffer::fromUtf8(Password);QVERIFY(RecordTransfer::decodePackage(ciphertext,password,&bundle));QCOMPARE(bundle.records.size(),1);
-            }else QVERIFY(status(dialog)->text().contains("파일이 없습니다"));
+            } else {
+                QVERIFY2(status(dialog)->text().contains("파일이 없습니다"), qPrintable(status(dialog)->text()));
+            }
             QCOMPARE(bytes(portfolio.historyLedger()->filePath()),original);
         }
         vault.lock();

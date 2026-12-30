@@ -1,5 +1,6 @@
 #include "keefi/BinanceUsdmAdapter.h"
 #include "keefi/BinanceTiming.h"
+#include "keefi/ReportRequests.h"
 #include "keefi/ExchangeIdentifiers.h"
 #include <QDateTime>
 #include <QJsonArray>
@@ -146,6 +147,18 @@ RequestSpec BinanceUsdmAdapter::build(Operation op,const AccountRecord& a,const 
     case Operation::ApiRestrictions: origin = "https://api.binance.com"; path = "/sapi/v1/account/apiRestrictions"; r.authenticated = true; break;
     case Operation::OpenOrders: path = "/fapi/v1/openOrders"; r.authenticated = true; break;
     case Operation::AlgoOpenOrders: path = "/fapi/v1/openAlgoOrders"; r.authenticated = true; break;
+    case Operation::ReportIncome: case Operation::FillHistory: {
+        const bool fills = op == Operation::FillHistory;
+        if (!report::validWindow(i.startTimeMs, i.endTimeMs) || !i.cursor.isEmpty()
+            || (fills ? !withSymbol() : !i.symbol.isEmpty()))
+            return reject("체결 조회의 정확한 종목과 7일 이내 조회 기간을 확인해 주세요.");
+        path = fills ? "/fapi/v1/userTrades" : "/fapi/v1/income";
+        r.authenticated = true;
+        p.append(Params::value_type{"startTime",QString::number(i.startTimeMs)});
+        p.append(Params::value_type{"endTime",QString::number(i.endTimeMs)});
+        p.append(Params::value_type{"limit","1000"});
+        break;
+    }
     case Operation::History: case Operation::AlgoHistory: case Operation::Income: case Operation::AmendHistory: {
         if (!withSymbol() || !i.cursor.isEmpty() || i.startTimeMs <= 0 || i.endTimeMs < i.startTimeMs || i.endTimeMs - i.startTimeMs >= 7 * Day)
             return reject("이력은 고정된 7일 미만 범위로 조회하세요. 상한을 넘으면 범위를 좁혀야 합니다.");

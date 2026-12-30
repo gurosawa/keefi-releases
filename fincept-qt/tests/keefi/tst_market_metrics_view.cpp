@@ -157,7 +157,12 @@ void MarketMetricsViewTest::optionalSyntheticMarketMetricsRenders(){
         up->tick(tick("KRW-BTC",142800000));up->tick(tick("KRW-USDT",1400));bn->tick({{"e","24hrMiniTicker"},{"s","BTCUSDT"},{"c","100000"},{"E",double(now)}});
         transport.answer(R"({"symbols":[{"symbol":"BTCUSDT","baseAsset":"BTC","quoteAsset":"USDT","marginAsset":"USDT","contractType":"PERPETUAL","status":"TRADING","underlyingType":"COIN"}]})");QTRY_COMPARE(transport.sends,2);transport.answer("[]");QTRY_COMPARE(transport.sends,3);
         transport.answer(QJsonDocument(QJsonObject{{"symbol","BTCUSDT"},{"lastFundingRate","0.0001"},{"interestRate","0.0001"},{"markPrice","100"},{"nextFundingTime",QString::number(now+3600000)},{"time",QString::number(now)}}).toJson());QTRY_COMPARE(transport.sends,4);
-        transport.answer(QJsonDocument(QJsonObject{{"symbol","BTCUSDT"},{"openInterest","123.45"},{"time",QString::number(now)}}).toJson());QTRY_COMPARE(view.findChild<ExploreMetricCard*>("marketMetricsGapCard")->data().value,QString("2"));
+        transport.answer(QJsonDocument(QJsonObject{{"symbol","BTCUSDT"},{"openInterest","123.45"},{"time",QString::number(now)}}).toJson());
+        const auto* gap = view.findChild<ExploreMetricCard*>("marketMetricsGapCard");
+        QVERIFY(gap);
+        QTRY_COMPARE(gap->data().value, QStringLiteral("2.00"));
+        QCOMPARE(gap->data().value.toDouble(), 2.0);
+        QCOMPARE(gap->data().unit, QStringLiteral("%"));
         // The historical all-metric preview explicitly opens the spec 8.1 fold.
         view.findChild<QPushButton*>("marketMetricsDerivativesToggle")->setChecked(true);
         for(const int width:{1280,720}){view.resize(width,740);QCoreApplication::processEvents();QVERIFY(view.grab().save(QDir(directory).filePath(QString("market-metrics-%1-%2.png").arg(mode==ThemeMode::Light?"light":"dark").arg(width))));}view.hide();

@@ -3,6 +3,8 @@
 #include "keefi/KeefiTheme.h"
 #include "keefi/ProductIdentity.h"
 #include "keefi/KeefiFonts.h"
+#include "keefi/ActionControls.h"
+#include "keefi/PlainToolTip.h"
 #include "keefi/CompactControls.h"
 #include "keefi/KeefiVisuals.h"
 #include "keefi/LedgerTextLabel.h"
@@ -114,7 +116,7 @@ public:
             size={measured.fontMetrics.horizontalAdvance(measured.text)+28,CompactButtonHeight};
         }else if(index.column()==5&&!index.data(Qt::DisplayRole).toString().isEmpty()){
             QStyleOptionViewItem measured(option);initStyleOption(&measured,index);
-            const auto minimum=measured.fontMetrics.horizontalAdvance(MarketCandlesView::tr("Not calculated"));
+            const auto minimum=measured.fontMetrics.horizontalAdvance(MarketCandlesView::tr("계산 안 함"));
             const auto width=qMax(minimum,measured.fontMetrics.horizontalAdvance(measured.text));
             size={width+12,measured.fontMetrics.height()+8};
         }else{
@@ -180,18 +182,50 @@ public:
 };
 QString studyColorLabel(const QString& key) {
     using View = MarketCandlesView;
-    if (key=="bbUpper") return View::tr("Upper band");
-    if (key=="bbMiddle") return View::tr("Middle band");
-    if (key=="bbLower") return View::tr("Lower band");
-    if (key=="macdSignal") return View::tr("Signal line");
-    if (key=="macdHistogramUp") return View::tr("Positive histogram");
-    if (key=="macdHistogramDown") return View::tr("Negative histogram");
-    if (key.endsWith("Up")) return View::tr("Rising");
-    if (key.endsWith("Down")) return View::tr("Falling");
-    if (key=="similarity") return View::tr("Mean path and range");
-    if (key.startsWith("similarity")) return View::tr("Historical path %1").arg(key.right(1));
-    if (key=="pullback") return View::tr("Zone");
-    return View::tr("Line");
+    if (key=="bbUpper") return View::tr("상단선");
+    if (key=="bbMiddle") return View::tr("중심선");
+    if (key=="bbLower") return View::tr("하단선");
+    if (key=="macdSignal") return View::tr("시그널선");
+    if (key=="macdHistogramUp") return View::tr("양의 히스토그램");
+    if (key=="macdHistogramDown") return View::tr("음의 히스토그램");
+    if (key.endsWith("Up")) return View::tr("상승");
+    if (key.endsWith("Down")) return View::tr("하락");
+    if (key=="similarity") return View::tr("평균 경로와 범위");
+    if (key.startsWith("similarity")) return View::tr("과거 경로 %1").arg(key.right(1));
+    if (key=="pullback") return View::tr("구간");
+    return View::tr("선");
+}
+
+class ReturnClickFilter final : public QObject {
+  public:
+    explicit ReturnClickFilter(QPushButton* button) : QObject(button), button_(button) {
+        button->installEventFilter(this);
+    }
+
+  protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        if (watched == button_ && event->type() == QEvent::KeyPress) {
+            const auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) {
+                if (button_->isEnabled()) button_->click();
+                return true;
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+
+  private:
+    QPushButton* button_ = nullptr;
+};
+
+void configureDialogButton(QPushButton* button, const QString& text, ActionRole role, bool primaryDefault = false) {
+    if (!button) return;
+    button->setText(text);
+    applyCompactButton(button);
+    setActionRole(button, role);
+    button->setAutoDefault(false);
+    button->setDefault(primaryDefault);
+    if (!primaryDefault) new ReturnClickFilter(button);
 }
 
 class StudyColorButton final : public QPushButton {
@@ -199,6 +233,7 @@ class StudyColorButton final : public QPushButton {
     StudyColorButton(const QString& key, const QString& name, const QColor& color, QWidget* parent)
         : QPushButton(parent), key_(key), label_(name) {
         setObjectName("chartStudyColor_"+key);applyCompactButton(this);
+        setActionRole(this,ActionRole::Secondary);setAutoDefault(false);setDefault(false);
         setColor(color);
         bindThemePresentation(this,[this]{refreshSwatch();});
         connect(this,&QPushButton::clicked,this,[this] {
@@ -206,6 +241,10 @@ class StudyColorButton final : public QPushButton {
             picker.setObjectName("chartStudyColorDialog");
             picker.setWindowTitle(label_);
             picker.setOption(QColorDialog::DontUseNativeDialog);
+            if (auto* buttons = picker.findChild<QDialogButtonBox*>()) {
+                configureDialogButton(buttons->button(QDialogButtonBox::Ok), MarketCandlesView::tr("확인"), ActionRole::Primary, true);
+                configureDialogButton(buttons->button(QDialogButtonBox::Cancel), MarketCandlesView::tr("취소"), ActionRole::Secondary);
+            }
             if (picker.exec()==QDialog::Accepted) setColor(picker.selectedColor());
         });
     }
@@ -214,12 +253,17 @@ class StudyColorButton final : public QPushButton {
         refreshSwatch();
     }
     QColor color() const { return color_; }
+  protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key()==Qt::Key_Return||event->key()==Qt::Key_Enter){click();event->accept();return;}
+        QPushButton::keyPressEvent(event);
+    }
   private:
     QColor effectiveColor() const { return color_.isValid()?color_:defaultStudyColor(key_,this); }
     void refreshSwatch() {
         const auto ink=effectiveColor();
         const auto hex=ink.name().toUpper();
-        const auto caption=color_.isValid()?hex:MarketCandlesView::tr("Theme");
+        const auto caption=color_.isValid()?hex:MarketCandlesView::tr("테마 기본");
         // Reserve the whole hexadecimal value before the first palette edit.
         const auto metrics=fontMetrics();
         int digitWidth=0;
@@ -238,7 +282,7 @@ class StudyColorButton final : public QPushButton {
 void editStudyOptions(ChartStudyPreferences& prefs,const QString& id,const QString& title,QWidget* parent) {
     using View=MarketCandlesView;
     QDialog dialog(parent);dialog.setObjectName("chartStudySettingsDialog_"+id);
-    dialog.setWindowTitle(title+" · "+View::tr("Settings"));
+    dialog.setWindowTitle(title+" · "+View::tr("설정"));
     auto* layout=new QVBoxLayout(&dialog);
     auto* form=new QFormLayout;layout->addLayout(form);
     QPointer<ChartStudyPreferences> owner(&prefs);
@@ -254,36 +298,48 @@ void editStudyOptions(ChartStudyPreferences& prefs,const QString& id,const QStri
     };
     QSpinBox *fast=nullptr,*slow=nullptr,*signal=nullptr;
     QDoubleSpinBox* deviations=nullptr;
-    if(id=="rsi") integer("rsiPeriod",View::tr("RSI length"),&ChartStudySettings::rsiPeriod,120);
+    if(id=="rsi") integer("rsiPeriod",View::tr("RSI 기간"),&ChartStudySettings::rsiPeriod,120);
     if(id=="macd"){
-        fast=integer("macdFast",View::tr("Fast EMA"),&ChartStudySettings::macdFast,120);
-        slow=integer("macdSlow",View::tr("Slow EMA"),&ChartStudySettings::macdSlow,120);
-        signal=integer("macdSignal",View::tr("Signal EMA"),&ChartStudySettings::macdSignal,120);
+        fast=integer("macdFast",View::tr("빠른 EMA"),&ChartStudySettings::macdFast,120);
+        slow=integer("macdSlow",View::tr("느린 EMA"),&ChartStudySettings::macdSlow,120);
+        signal=integer("macdSignal",View::tr("시그널 EMA"),&ChartStudySettings::macdSignal,120);
     }
     if(id=="bb"){
-        integer("bandPeriod",View::tr("Band length"),&ChartStudySettings::displayBandPeriod,ChartDisplayBandPeriod);
+        integer("bandPeriod",View::tr("밴드 기간"),&ChartStudySettings::displayBandPeriod,ChartDisplayBandPeriod);
         deviations=new QDoubleSpinBox(&dialog);deviations->setObjectName("chartStudyInput_bandDeviations");
         deviations->setDecimals(2);deviations->setRange(0.1,10.0);deviations->setSingleStep(0.1);
-        deviations->setValue(draft.displayBandDeviations);deviations->setAccessibleName(View::tr("Standard deviations"));
-        applyCompactInput(deviations);form->addRow(View::tr("Standard deviations"),deviations);
+        deviations->setValue(draft.displayBandDeviations);deviations->setAccessibleName(View::tr("표준편차 배수"));
+        applyCompactInput(deviations);form->addRow(View::tr("표준편차 배수"),deviations);
     }
     QMap<QString,StudyColorButton*> colors;
     for(const auto& key:ChartStudyPreferences::colorKeys(id)){
-        const auto label=studyColorLabel(key)+" · "+View::tr("Color");
+        const auto label=studyColorLabel(key)+" · "+View::tr("색상");
         auto* color=new StudyColorButton(key,label,draft.colors.value(key),&dialog);
         form->addRow(label,color);colors.insert(key,color);
     }
-    auto* error=new QLabel(&dialog);error->setWordWrap(true);error->hide();setThemeStyle(error,"color:${danger};");layout->addWidget(error);
+    auto* error=new QLabel(&dialog);error->setObjectName("chartStudyError");error->setWordWrap(true);error->hide();setThemeStyle(error,"color:${danger};");layout->addWidget(error);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel|QDialogButtonBox::RestoreDefaults,&dialog);
     auto* save=buttons->button(QDialogButtonBox::Save);save->setObjectName("chartStudySave");
+    auto* cancel=buttons->button(QDialogButtonBox::Cancel);cancel->setObjectName("chartStudyCancel");
     auto* reset=buttons->button(QDialogButtonBox::RestoreDefaults);reset->setObjectName("chartStudyReset");
-    for(auto* button:buttons->buttons())if(auto* push=qobject_cast<QPushButton*>(button))applyCompactButton(push);
+    configureDialogButton(save,View::tr("저장"),ActionRole::Primary,true);
+    configureDialogButton(cancel,View::tr("취소"),ActionRole::Secondary);
+    configureDialogButton(reset,View::tr("기본값 복원"),ActionRole::Secondary);
     layout->addWidget(buttons);
     if(fast){
         const auto validate=[=]{
             QString reason;
-            if(fast->value()>=slow->value())reason=View::tr("Slow EMA must be longer than Fast EMA.");
-            else if(slow->value()+signal->value()>201)reason=View::tr("Slow EMA + Signal EMA must be 201 or less (200 completed candles).");
+            const bool invalidOrder=fast->value()>=slow->value();
+            const bool invalidSum=!invalidOrder&&slow->value()+signal->value()>201;
+            if(invalidOrder)reason=View::tr("느린 EMA는 빠른 EMA보다 길어야 해요.");
+            else if(invalidSum)reason=View::tr("느린 EMA와 시그널 EMA의 합은 201 이하여야 해요(완료 봉 200개 기준).");
+            const auto markError=[](QSpinBox* spin,bool bad){
+                if(spin->property("error").toBool()!=bad){
+                    spin->setProperty("error",bad);
+                    spin->style()->unpolish(spin);spin->style()->polish(spin);spin->update();
+                }
+            };
+            markError(fast,invalidOrder);markError(slow,invalidOrder||invalidSum);markError(signal,invalidSum);
             error->setText(reason);error->setVisible(!reason.isEmpty());save->setEnabled(reason.isEmpty());
         };
         for(auto* spin:{fast,slow,signal})QObject::connect(spin,&QSpinBox::valueChanged,&dialog,validate);
@@ -548,31 +604,31 @@ private:
 void MarketCandlesView::showIndicatorPicker(){
     if(!indicatorPreferences_)return;
     ensureStudyPickerAccessibility();
-    QDialog dialog(this);dialog.setProperty(StudyPickerAccessibleProperty,true);dialog.setObjectName("chartStudyPickerDialog");dialog.setWindowTitle(tr("Indicators"));
+    QDialog dialog(this);dialog.setProperty(StudyPickerAccessibleProperty,true);dialog.setObjectName("chartStudyPickerDialog");dialog.setWindowTitle(tr("지표"));
     dialog.resize(900,650);dialog.setMinimumSize(640,520);
     auto* layout=new QVBoxLayout(&dialog);layout->setSpacing(8);
     auto* filters=new QHBoxLayout;
     auto* search=new StudySearchEdit(&dialog);search->setObjectName("chartStudySearch");
     applyCompactInput(search,CompactButtonHeight);
     search->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
-    search->setPlaceholderText(tr("Search indicators, concepts or Korean initials"));search->setAccessibleName(tr("Search indicators and concepts"));filters->addWidget(search,1);
-    auto* scope=new QTabBar(&dialog);scope->setObjectName("chartStudyScope");scope->setAccessibleName(tr("Indicator list"));
-    scope->addTab(tr("All"));scope->addTab(tr("Enabled"));scope->addTab(tr("Favorites"));scope->setExpanding(false);
+    search->setPlaceholderText(tr("지표명·개념·초성 검색"));search->setAccessibleName(tr("지표명과 개념 검색"));filters->addWidget(search,1);
+    auto* scope=new QTabBar(&dialog);scope->setObjectName("chartStudyScope");scope->setAccessibleName(tr("지표 목록"));
+    scope->addTab(tr("전체"));scope->addTab(tr("적용 중"));scope->addTab(tr("즐겨찾기"));scope->setExpanding(false);
     applySegmentedControlStyle(scope,CompactButtonHeight);scope->setFixedHeight(CompactButtonHeight);filters->addWidget(scope);
-    auto* category=new StudyCategoryCombo(&dialog);category->setObjectName("chartStudyCategory");category->setAccessibleName(tr("Category"));
-    for(const auto& option:QList<QPair<QString,QString>>{{"all",tr("All Categories")},{"keefi",tr("%1 Studies").arg(productName())},{"trend",tr("Price & Trend")},
-        {"momentum",tr("Momentum")},{"volume",tr("Volume & Trades")},{"futures",tr("Futures")},{"history",tr("Historical Comparison")}})category->addItem(option.second,option.first);
+    auto* category=new StudyCategoryCombo(&dialog);category->setObjectName("chartStudyCategory");category->setAccessibleName(tr("분류"));
+    for(const auto& option:QList<QPair<QString,QString>>{{"all",tr("전체 분류")},{"keefi",tr("%1 Studies").arg(productName())},{"trend",tr("가격과 추세")},
+        {"momentum",tr("모멘텀")},{"volume",tr("거래량과 체결")},{"futures",tr("선물")},{"history",tr("과거 비교")}})category->addItem(option.second,option.first);
     filters->addWidget(category);layout->addLayout(filters);
     auto* tree=new StudyPickerTree(&dialog);tree->setObjectName("chartStudyPickerTree");tree->setColumnCount(7);
-    tree->setHeaderLabels({tr("Indicator"),{},tr("Apply"),tr("Chart"),QStringLiteral("☆"),tr("Data"),tr("Settings")});tree->setRootIsDecorated(false);tree->setMinimumWidth(0);
-    tree->headerItem()->setData(4,Qt::AccessibleTextRole,tr("Favorite"));tree->headerItem()->setToolTip(4,tr("Favorite"));
-    tree->setAccessibleName(tr("Indicators; Space or Enter toggles Apply"));tree->setMouseTracking(true);tree->setAllColumnsShowFocus(true);
+    tree->setHeaderLabels({tr("지표"),{},tr("적용"),tr("차트"),QStringLiteral("☆"),tr("자료"),tr("설정")});tree->setRootIsDecorated(false);tree->setMinimumWidth(0);
+    tree->headerItem()->setData(4,Qt::AccessibleTextRole,tr("즐겨찾기"));tree->headerItem()->setToolTip(4,tr("즐겨찾기"));
+    tree->setAccessibleName(tr("지표 목록 · Space 또는 Enter로 적용을 켜거나 끕니다."));tree->setMouseTracking(true);tree->setAllColumnsShowFocus(true);
     tree->setItemDelegate(new StudySearchReasonDelegate(tree));tree->header()->setStretchLastSection(false);
     tree->header()->setSectionResizeMode(0,QHeaderView::Stretch);
     for(int column=1;column<7;++column)tree->header()->setSectionResizeMode(column,QHeaderView::ResizeToContents);
     tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);layout->addWidget(tree,1);search->studies=tree;
-    auto* empty=new QLabel(tr("No indicators match these filters."),&dialog);empty->setObjectName("chartStudyEmpty");empty->setWordWrap(true);layout->addWidget(empty);
-    auto* keefi=new QTreeWidgetItem(tree,{productName()});auto* basic=new QTreeWidgetItem(tree,{tr("Basic")});
+    auto* empty=new QLabel(tr("조건에 맞는 지표가 없어요. 검색어나 분류를 바꿔 보세요."),&dialog);empty->setObjectName("chartStudyEmpty");empty->setWordWrap(true);layout->addWidget(empty);
+    auto* keefi=new QTreeWidgetItem(tree,{productName()});auto* basic=new QTreeWidgetItem(tree,{tr("기본 지표")});
     keefi->setExpanded(true);basic->setExpanded(true);keefi->setFlags(Qt::ItemIsEnabled);basic->setFlags(Qt::ItemIsEnabled);
     const auto market=identity_.startsWith("stock:")?QStringLiteral("stock"):QStringLiteral("coin");
     QMap<QString,StudyActionButton*> helpButtons,visibilityButtons,favoriteButtons,settingsButtons;
@@ -582,8 +638,8 @@ void MarketCandlesView::showIndicatorPicker(){
         item->setCheckState(0,indicatorPreferences_->enabled(id)?Qt::Checked:Qt::Unchecked);
         auto* help=new StudyActionButton(tree);help->setProperty(StudyPickerActionProperty,true);help->setObjectName("chartStudyInfo_"+id);applyCompactButton(help,true);
         help->setIconSize(QSize(18,18));bindThemePresentation(help,[help]{help->setIcon(informationGlyph(themeColors().text));});
-        help->setAccessibleName(studyName(id)+tr(" Information"));
-        if(const auto definition=chartStudyHelp(id)){help->setToolTip(definition->brief);help->setAccessibleDescription(definition->brief);}
+        help->setAccessibleName(studyName(id)+tr(" 정보 보기"));
+        if(const auto definition=chartStudyHelp(id)){help->setToolTip(plainToolTip(definition->brief));help->setAccessibleDescription(definition->brief);}
         helpButtons.insert(id,help);tree->setItemWidget(item,1,help);
         connect(help,&QPushButton::clicked,this,[this,id,help]{showIndicatorHelp(id,help);});
         auto* visible=new StudyActionButton(tree);visible->setProperty(StudyPickerActionProperty,true);visible->setObjectName("chartStudyVisible_"+id);visible->setCheckable(true);applyCompactButton(visible);visible->setIconSize(QSize(16,16));
@@ -602,7 +658,7 @@ void MarketCandlesView::showIndicatorPicker(){
         if(!ChartStudyPreferences::colorKeys(id).isEmpty()){
             auto* settings=new StudyActionButton(tree);settings->setProperty(StudyPickerActionProperty,true);
             settings->setObjectName(id=="ma"?"chartStudyMaSettings":"chartStudySettings_"+id);
-            settings->setText(QStringLiteral("⚙"));settings->setToolTip(studyName(id)+" · "+tr("Settings"));
+            settings->setText(QStringLiteral("⚙"));settings->setToolTip(studyName(id)+" · "+tr("설정"));
             settings->setAccessibleName(settings->toolTip());applyCompactButton(settings,true);
             settingsButtons.insert(id,settings);tree->setItemWidget(item,6,settings);
             if(id!="ma")connect(settings,&QPushButton::clicked,&dialog,[this,&dialog,id]{
@@ -614,18 +670,18 @@ void MarketCandlesView::showIndicatorPicker(){
     auto* maSettings=settingsButtons.value("ma");
     connect(maSettings,&QPushButton::clicked,&dialog,[this,&dialog]{
         if(!indicatorPreferences_)return;
-        QDialog settings(&dialog);settings.setObjectName("chartStudyMaSettingsDialog");settings.setWindowTitle(tr("Moving Averages"));
+        QDialog settings(&dialog);settings.setObjectName("chartStudyMaSettingsDialog");settings.setWindowTitle(studyName("ma")+" · "+tr("설정"));
         auto* column=new QVBoxLayout(&settings);auto* grid=new QGridLayout;column->addLayout(grid);
-        grid->addWidget(new QLabel(tr("Line"),&settings),0,0);grid->addWidget(new QLabel(tr("Type"),&settings),0,1);grid->addWidget(new QLabel(tr("Length"),&settings),0,2);grid->addWidget(new QLabel(tr("Color"),&settings),0,3);
+        grid->addWidget(new QLabel(tr("선"),&settings),0,0);grid->addWidget(new QLabel(tr("종류"),&settings),0,1);grid->addWidget(new QLabel(tr("기간"),&settings),0,2);grid->addWidget(new QLabel(tr("색상"),&settings),0,3);
         QList<QCheckBox*> checks;QList<QComboBox*> kinds;QList<StudyLengthSpinBox*> periods;QList<QLabel*> lengthErrors;QList<StudyColorButton*> colors;
         const auto saved=indicatorPreferences_->movingAverages(),defaults=defaultChartMovingAverages();
         for(int i=0;i<ChartMovingAverageMaximumLines;++i){
             const auto spec=i<saved.size()?saved[i]:defaults[i];
             auto* check=new FullTargetCheckBox(&settings);check->setObjectName(QString("chartMaEnabled_%1").arg(i));applyCompactButton(check);check->setChecked(i<saved.size()&&spec.enabled);
-            const auto updateLabel=[check,i](bool on){check->setText(QString::number(i+1)+"  "+(on?QStringLiteral("✓ On"):QStringLiteral("− Off")));check->setAccessibleName(QObject::tr("Moving Average %1 %2").arg(i+1).arg(on?QObject::tr("On"):QObject::tr("Off")));};
+            const auto updateLabel=[check,i](bool on){check->setText(QString::number(i+1)+"  "+(on?QStringLiteral("✓ 켜짐"):QStringLiteral("− 꺼짐")));check->setAccessibleName(QObject::tr("이동평균선 %1 %2").arg(i+1).arg(on?QObject::tr("켜짐"):QObject::tr("꺼짐")));};
             updateLabel(check->isChecked());connect(check,&QCheckBox::toggled,&settings,updateLabel);checks.append(check);grid->addWidget(check,i+1,0);
-            auto* kind=new LocalComboBox(&settings);kind->setObjectName(QString("chartMaKind_%1").arg(i));kind->setCompact();kind->addItems({"SMA","EMA","WMA"});kind->setMinimumWidth(100);kind->setCurrentIndex(int(spec.kind));kind->setAccessibleName(tr("Moving Average %1 Type").arg(i+1));kind->setAccessibleDescription(tr("Moving Average %1 Type; SMA, EMA or WMA").arg(i+1));kinds.append(kind);grid->addWidget(kind,i+1,1);
-            auto* period=new StudyLengthSpinBox(&settings);period->setButtonSymbols(QAbstractSpinBox::NoButtons);period->setObjectName(QString("chartMaPeriod_%1").arg(i));period->setRange(2,ChartMovingAverageMaximumPeriod);period->setValue(spec.period);applyCompactInput(period);period->setAccessibleName(tr("Moving Average %1 Length; 2 to %2 completed candles").arg(i+1).arg(ChartMovingAverageMaximumPeriod));periods.append(period);grid->addWidget(period,i+1,2);
+            auto* kind=new LocalComboBox(&settings);kind->setObjectName(QString("chartMaKind_%1").arg(i));kind->setCompact();kind->addItems({"SMA","EMA","WMA"});kind->setMinimumWidth(100);kind->setCurrentIndex(int(spec.kind));kind->setAccessibleName(tr("이동평균선 %1 종류").arg(i+1));kind->setAccessibleDescription(tr("이동평균선 %1 종류 · SMA, EMA, WMA 중 선택").arg(i+1));kinds.append(kind);grid->addWidget(kind,i+1,1);
+            auto* period=new StudyLengthSpinBox(&settings);period->setButtonSymbols(QAbstractSpinBox::NoButtons);period->setObjectName(QString("chartMaPeriod_%1").arg(i));period->setRange(2,ChartMovingAverageMaximumPeriod);period->setValue(spec.period);applyCompactInput(period);period->setAccessibleName(tr("이동평균선 %1 기간 · 완료 봉 2~%2개").arg(i+1).arg(ChartMovingAverageMaximumPeriod));periods.append(period);grid->addWidget(period,i+1,2);
             setThemeStyle(period->editor(),QStringLiteral(R"(
                 QLineEdit { background: ${input}; color: ${text}; border: 0; border-radius: 0; padding: 0; min-height: 0;
                     selection-background-color: ${surface}; selection-color: ${text}; }
@@ -638,12 +694,17 @@ void MarketCandlesView::showIndicatorPicker(){
             auto policy=error->sizePolicy();policy.setRetainSizeWhenHidden(true);error->setSizePolicy(policy);
             grid->addWidget(error,i+1,4);lengthErrors.append(error);
             const auto key=QString("ma%1").arg(i+1);
-            auto* color=new StudyColorButton(key,tr("Moving Average %1 Color").arg(i+1),indicatorPreferences_->studySettings().colors.value(key),&settings);
+            auto* color=new StudyColorButton(key,tr("이동평균선 %1 색상").arg(i+1),indicatorPreferences_->studySettings().colors.value(key),&settings);
             colors.append(color);grid->addWidget(color,i+1,3);
         }
-        auto* reset=new StudyActionButton(&settings);reset->setObjectName("chartMaReset");reset->setText(tr("Reset to Defaults"));applyCompactButton(reset);column->addWidget(reset);
+        auto* reset=new StudyActionButton(&settings);reset->setObjectName("chartMaReset");reset->setText(tr("기본값 복원"));applyCompactButton(reset);setActionRole(reset,ActionRole::Secondary);column->addWidget(reset);
         connect(reset,&QPushButton::clicked,&settings,[checks,kinds,periods,colors]{for(auto* color:colors)color->setColor({});const auto defaults=defaultChartMovingAverages();for(int i=0;i<defaults.size();++i){checks[i]->setChecked(defaults[i].enabled);kinds[i]->setCurrentIndex(int(defaults[i].kind));periods[i]->setValue(defaults[i].period);if(periods[i]->editor()->text().isEmpty())periods[i]->editor()->setText(QString::number(defaults[i].period));}});
-        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel,&settings);auto* save=buttons.button(QDialogButtonBox::Save);save->setObjectName("chartMaApply");save->setText(tr("Save"));save->setProperty("primary",true);applyCompactButton(save);buttons.button(QDialogButtonBox::Cancel)->setText(tr("Cancel"));applyCompactButton(buttons.button(QDialogButtonBox::Cancel));column->addWidget(&buttons);
+        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel,&settings);
+        auto* save=buttons.button(QDialogButtonBox::Save);save->setObjectName("chartMaApply");
+        auto* cancel=buttons.button(QDialogButtonBox::Cancel);cancel->setObjectName("chartMaCancel");
+        configureDialogButton(save,tr("저장"),ActionRole::Primary,true);
+        configureDialogButton(cancel,tr("취소"),ActionRole::Secondary);
+        column->addWidget(&buttons);
         const auto validate=[periods,lengthErrors,save]{
             bool valid=true;
             for(int i=0;i<periods.size();++i){
@@ -672,7 +733,7 @@ void MarketCandlesView::showIndicatorPicker(){
             if(indicatorPreferences_->setStudySettings(options,values))settings.accept();
         });
         connect(&buttons,&QDialogButtonBox::rejected,&settings,&QDialog::reject);
-        for(int i=0;i<checks.size();++i){QWidget::setTabOrder(checks[i],kinds[i]);QWidget::setTabOrder(kinds[i],periods[i]);QWidget::setTabOrder(periods[i],colors[i]);QWidget::setTabOrder(colors[i],i+1<checks.size()?static_cast<QWidget*>(checks[i+1]):static_cast<QWidget*>(reset));}QWidget::setTabOrder(reset,save);
+        for(int i=0;i<checks.size();++i){QWidget::setTabOrder(checks[i],kinds[i]);QWidget::setTabOrder(kinds[i],periods[i]);QWidget::setTabOrder(periods[i],colors[i]);QWidget::setTabOrder(colors[i],i+1<checks.size()?static_cast<QWidget*>(checks[i+1]):static_cast<QWidget*>(reset));}QWidget::setTabOrder(reset,save);QWidget::setTabOrder(save,cancel);
         settings.resize(580,380);settings.exec();
     });
     const auto filter=[this,tree,search,scope,category,empty,keefi,basic](bool reselect){
@@ -686,10 +747,10 @@ void MarketCandlesView::showIndicatorPicker(){
                     (scope->currentIndex()==0||(indicatorPreferences_&&(scope->currentIndex()==1?indicatorPreferences_->enabled(id):indicatorPreferences_->favorite(id))));
                 item->setData(0,Qt::UserRole+1,result.reason);
                 const bool on=indicatorPreferences_&&indicatorPreferences_->enabled(id),shown=indicatorPreferences_&&indicatorPreferences_->visible(id);
-                auto accessible=studyName(id)+", "+(on?tr("On"):tr("Off"))+", "+(shown?tr("Visible"):tr("Hidden"))+", "+item->text(5);
+                auto accessible=studyName(id)+", "+(on?tr("켜짐"):tr("꺼짐"))+", "+(shown?tr("표시"):tr("숨김"))+", "+item->text(5);
                 if(!result.reason.isEmpty())accessible+=tr(", 찾은 이유 %1").arg(result.reason);
                 item->setData(0,Qt::AccessibleTextRole,accessible);
-                item->setToolTip(0,result.reason.isEmpty()?QString{}:tr("찾은 이유 · %1").arg(result.reason));
+                item->setToolTip(0, plainToolTip(result.reason.isEmpty()?QString{}:tr("찾은 이유 · %1").arg(result.reason)));
                 setHidden(item,!match);any|=match;
                 if(match){if(!first)first=item;const bool exact=!queryKey.isEmpty()&&chartStudySearchKey(item->text(0))==queryKey;
                     if(result.rank>bestRank||(result.rank==bestRank&&exact&&!bestExact)){best=item;bestRank=result.rank;bestExact=exact;}
@@ -708,28 +769,28 @@ void MarketCandlesView::showIndicatorPicker(){
         {const QSignalBlocker block(tree);for(QTreeWidgetItemIterator it(tree);*it;++it){auto* item=*it;const auto id=item->data(0,Qt::UserRole).toString();if(id.isEmpty())continue;
             const bool on=indicatorPreferences_&&indicatorPreferences_->enabled(id),shown=indicatorPreferences_&&indicatorPreferences_->visible(id),starred=indicatorPreferences_&&indicatorPreferences_->favorite(id);
             if(item->checkState(0)!=(on?Qt::Checked:Qt::Unchecked))item->setCheckState(0,on?Qt::Checked:Qt::Unchecked);
-            const auto apply=on?QStringLiteral("✓ On"):QStringLiteral("− Off");if(item->text(2)!=apply)item->setText(2,apply);
+            const auto apply=on?QStringLiteral("✓ 켜짐"):QStringLiteral("− 꺼짐");if(item->text(2)!=apply)item->setText(2,apply);
             item->setData(2,Qt::AccessibleTextRole,studyName(id)+" "+apply);
             const auto state=states.value(id);
-            auto* visible=visibilityButtons.value(id);const QSignalBlocker visibleBlock(visible);visible->setChecked(shown);visible->setText(shown?tr("Visible"):tr("Hidden"));
+            auto* visible=visibilityButtons.value(id);const QSignalBlocker visibleBlock(visible);visible->setChecked(shown);visible->setText(shown?tr("표시"):tr("숨김"));
             const auto appearance=!on?QStringLiteral("unapplied"):state.requiredReady?QStringLiteral("ready"):QStringLiteral("waiting");
             if(visible->property("studyVisibilityAppearance").toString()!=appearance){
                 visible->setProperty("studyVisibilityAppearance",appearance);
                 visible->style()->unpolish(visible);visible->style()->polish(visible);visible->update();
             }
-            visible->setAccessibleName(studyName(id)+(shown?tr(" Visible"):tr(" Hidden")));const auto& icon=shown?indicatorEyeShownIcon_:indicatorEyeHiddenIcon_;if(visible->icon().cacheKey()!=icon.cacheKey())visible->setIcon(icon);
-            auto* favorite=favoriteButtons.value(id);const QSignalBlocker favoriteBlock(favorite);favorite->setChecked(starred);favorite->setText(starred?QStringLiteral("★"):QStringLiteral("☆"));favorite->setAccessibleName(studyName(id)+(starred?tr(" Favorite"):tr(" Add to Favorites")));
-            const auto data=!on?tr("Not calculated"):
-                state.dataDetail==IndicatorDataDetail::NoSignal?tr("No signal"):
-                state.dataDetail==IndicatorDataDetail::Partial?tr("Partial"):
-                state.requiredReady?tr("Ready"):tr("Needs data");
+            visible->setAccessibleName(studyName(id)+(shown?tr(" 표시"):tr(" 숨김")));const auto& icon=shown?indicatorEyeShownIcon_:indicatorEyeHiddenIcon_;if(visible->icon().cacheKey()!=icon.cacheKey())visible->setIcon(icon);
+            auto* favorite=favoriteButtons.value(id);const QSignalBlocker favoriteBlock(favorite);favorite->setChecked(starred);favorite->setText(starred?QStringLiteral("★"):QStringLiteral("☆"));favorite->setAccessibleName(studyName(id)+(starred?tr(" 즐겨찾기 해제"):tr(" 즐겨찾기에 추가")));
+            const auto data=!on?tr("계산 안 함"):
+                state.dataDetail==IndicatorDataDetail::NoSignal?tr("신호 없음"):
+                state.dataDetail==IndicatorDataDetail::Partial?tr("일부 확인"):
+                state.requiredReady?tr("준비됨"):tr("자료 대기");
             if(item->text(5)!=data)item->setText(5,data);
             item->setFont(0,KeefiFonts::font(on?FontRole::BodyStrong15:FontRole::Body15));
             item->setForeground(0,!on?themeColors().text3:state.requiredReady&&!shown?themeColors().text2:themeColors().text);
             item->setFont(2,KeefiFonts::font(on?FontRole::SecondaryStrong14:FontRole::Secondary14));
             item->setFont(5,KeefiFonts::font(FontRole::Caption12));
             item->setForeground(5,on&&!state.requiredReady?themeColors().accentText:themeColors().text2);
-            item->setToolTip(5,state.reason.isEmpty()?state.status:state.status+"\n"+state.reason);
+            item->setToolTip(5, plainToolTip(state.reason.isEmpty()?state.status:state.status+"\n"+state.reason));
             item->setData(5,Qt::AccessibleTextRole,studyName(id)+", "+data);
         }}filter(false);
     };
@@ -739,8 +800,8 @@ void MarketCandlesView::showIndicatorPicker(){
     connect(this,&MarketCandlesView::studiesChanged,&dialog,refresh);connect(this,&MarketCandlesView::coinFlowStudiesChanged,&dialog,refresh);
     bindThemePresentation(&dialog,refresh);
     auto* focusSearch=new QShortcut(QKeySequence(QStringLiteral("/")),&dialog);connect(focusSearch,&QShortcut::activated,search,[search]{search->setFocus();search->selectAll();});
-    auto* hint=new QLabel(tr("↑↓ Navigate · Space/Enter Apply · Tab Actions · / Search · Esc Close"),&dialog);hint->setWordWrap(true);layout->addWidget(hint);
-    QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);buttons.button(QDialogButtonBox::Close)->setText(tr("Close"));applyCompactButton(buttons.button(QDialogButtonBox::Close));buttons.button(QDialogButtonBox::Close)->setAutoDefault(false);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    auto* hint=new QLabel(tr("↑↓ 이동 · Space/Enter 적용 · Tab 동작 · / 검색 · Esc 닫기"),&dialog);hint->setWordWrap(true);layout->addWidget(hint);
+    QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);configureCloseButton(&buttons);auto* close=buttons.button(QDialogButtonBox::Close);applyCompactButton(close);setActionRole(close,ActionRole::Secondary);close->setDefault(false);new ReturnClickFilter(close);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QWidget::setTabOrder(search,scope);QWidget::setTabOrder(scope,category);QWidget::setTabOrder(category,tree);
     QWidget* previous=tree;
     for(const auto& id:indicatorPreferences_->supportedIds(market)){QWidget::setTabOrder(previous,helpButtons.value(id));QWidget::setTabOrder(helpButtons.value(id),visibilityButtons.value(id));QWidget::setTabOrder(visibilityButtons.value(id),favoriteButtons.value(id));previous=favoriteButtons.value(id);if(auto* settings=settingsButtons.value(id)){QWidget::setTabOrder(previous,settings);previous=settings;}}
@@ -752,7 +813,7 @@ void MarketCandlesView::showIndicatorHelp(const QString& id,QWidget* returnFocus
     if(indicatorHelpDialog_){indicatorHelpDialog_->raise();return;}
     QPointer<QWidget> back=returnFocus?returnFocus:QApplication::focusWidget();if(!back)back=window()->focusWidget();
     auto* owner=QApplication::activeModalWidget();QDialog dialog(owner?owner:this);indicatorHelpDialog_=&dialog;
-    dialog.setObjectName("chartStudyHelpDialog");dialog.setWindowTitle(studyName(id)+tr(" · Information"));dialog.setFont(KeefiFonts::font(FontRole::Body15));
+    dialog.setObjectName("chartStudyHelpDialog");dialog.setWindowTitle(studyName(id)+tr(" · 정보"));dialog.setFont(KeefiFonts::font(FontRole::Body15));
     auto* layout=new QVBoxLayout(&dialog);
     auto* heading=new QLabel(dialog.windowTitle(),&dialog);heading->setFont(KeefiFonts::font(FontRole::Title17));heading->setTextFormat(Qt::PlainText);layout->addWidget(heading);
     auto* scroll=new QScrollArea(&dialog);scroll->setObjectName("chartStudyHelpScroll");scroll->setWidgetResizable(true);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);scroll->setFrameShape(QFrame::NoFrame);
@@ -773,7 +834,7 @@ void MarketCandlesView::showIndicatorHelp(const QString& id,QWidget* returnFocus
     if(id=="ma"&&indicatorPreferences_){QStringList configured;const auto values=indicatorPreferences_->movingAverages();for(int i=0;i<values.size();++i){const auto& value=values[i];configured<<tr("선 %1 · %2 %3 · %4").arg(i+1).arg(value.kind==ExtendedMaKind::Simple?QStringLiteral("SMA"):value.kind==ExtendedMaKind::Exponential?QStringLiteral("EMA"):QStringLiteral("WMA")).arg(value.period).arg(value.enabled?tr("사용"):tr("사용 안 함"));}details<<tr("현재 저장된 설정")+"\n"+configured.join('\n');}
     if(indicatorPreferences_){
         const auto& options=indicatorPreferences_->studySettings();
-        if(id=="bb")details<<tr("차트 표시 설정 · Length %1 · 표준편차 배수 %2").arg(options.displayBandPeriod).arg(options.displayBandDeviations);
+        if(id=="bb")details<<tr("차트 표시 설정 · 기간 %1 · 표준편차 배수 %2").arg(options.displayBandPeriod).arg(options.displayBandDeviations);
         if(id=="rsi")details<<tr("현재 저장된 설정 · RSI %1").arg(options.rsiPeriod);
         if(id=="macd")details<<tr("현재 저장된 설정 · MACD %1 / %2 / %3").arg(options.macdFast).arg(options.macdSlow).arg(options.macdSignal);
     }
@@ -801,14 +862,14 @@ void MarketCandlesView::showIndicatorHelp(const QString& id,QWidget* returnFocus
         }
         if(!definition){const auto existing=findChild<QLabel*>("marketCandlesStudyDetails")->text();if(!existing.isEmpty())details<<tr("공통 차트 계산 상세 · 다른 지표의 설명도 포함돼요.")+"\n"+existing;}
     }
-    const auto detailsLabel=tr("Sources & Calculation");
+    const auto detailsLabel=tr("출처와 계산 방법");
     const auto detailsButtonText=QString(detailsLabel).replace(QLatin1Char('&'),QStringLiteral("&&"));
     auto* expand=new QPushButton(QStringLiteral("▸ ")+detailsButtonText,content);expand->setObjectName("chartStudyHelpDetails");
-    expand->setAccessibleName(detailsLabel);expand->setCheckable(true);applyCompactButton(expand);rows->addWidget(expand);
+    expand->setAccessibleName(detailsLabel);expand->setCheckable(true);applyCompactButton(expand);setActionRole(expand,ActionRole::Secondary);expand->setAutoDefault(false);expand->setDefault(false);new ReturnClickFilter(expand);rows->addWidget(expand);
     connect(expand,&QPushButton::toggled,expand,[expand,detailsButtonText](bool open){expand->setText((open?QStringLiteral("▾ "):QStringLiteral("▸ "))+detailsButtonText);});
     auto* calculation=section({},details.isEmpty()?tr("확인된 계산 자료가 없어요."):details.join("\n\n"),"chartStudyHelp_calculation");calculation->hide();
     connect(expand,&QPushButton::toggled,calculation,&QWidget::setVisible);rows->addStretch();scroll->setWidget(content);layout->addWidget(scroll,1);
-    QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);auto* close=buttons.button(QDialogButtonBox::Close);close->setText(tr("Close"));applyCompactButton(close);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    QDialogButtonBox buttons(QDialogButtonBox::Close,&dialog);configureCloseButton(&buttons);auto* close=buttons.button(QDialogButtonBox::Close);applyCompactButton(close);setActionRole(close,ActionRole::Secondary);close->setDefault(false);new ReturnClickFilter(close);layout->addWidget(&buttons);connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     const auto room=screen()?screen()->availableGeometry().size():QSize(1024,800);dialog.setMaximumHeight(480);dialog.resize(qMin(520,room.width()-40),qMin(480,room.height()-80));close->setFocus();dialog.exec();indicatorHelpDialog_=nullptr;
     QTimer::singleShot(0,this,[back]{if(back&&back->isVisible()&&back->isEnabled()){back->window()->activateWindow();back->setFocus(Qt::OtherFocusReason);}});
 }

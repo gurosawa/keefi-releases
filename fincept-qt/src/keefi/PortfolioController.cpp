@@ -1,3 +1,4 @@
+#include "keefi/AccountBinding.h"
 #include "keefi/IdentityCompatibility.h"
 #include "keefi/PortfolioController.h"
 #include "keefi/PublicKrwPrices.h"
@@ -166,6 +167,8 @@ struct PortfolioController::Private {
             return sharedWith.isEmpty() && !AccountModel::isProviderSuspended(view.account.provider);
         }
         bool busy()const{return okx?okx->busy():hyperliquid?hyperliquid->busy():spot?spot->busy():broker?broker->busy():futures?futures->busy():wallet?wallet->busy():false;}
+        // Right after a reply an adapter refuses to start: a pause belongs between two requests.
+        bool rested()const{return okx?okx->canReconnectAssets():hyperliquid?hyperliquid->canReconnectAssets():spot?spot->canReconnectAssets():!futures||futures->canReconnectAssets();}
         QString status()const{return okx?okx->status():hyperliquid?hyperliquid->status():spot?spot->status():broker?broker->status():futures?futures->status():wallet?wallet->status():QString{};}
         AssetCapture capture()const{return okx?okx->assetCapture():hyperliquid?hyperliquid->assetCapture():spot?spot->assetCapture():broker?broker->assetCapture():futures?futures->assetCapture():wallet?wallet->assetCapture():AssetCapture{};}
     };
@@ -389,8 +392,131 @@ struct PortfolioController::Private {
         // Only the reviewed spot read paths use the shorter cadence.
         return a.market=="spot"&&(a.provider=="binance"||a.provider=="upbit"||a.provider=="okx")?20000:60000;
     }
+    // No exchange can be asked for its balance at exactly 00:00. Every account is
+    // read shortly before midnight and once more right after it, and the last
+    // prices before it are kept. The report accepts them as a closing balance
+    // only when both reads show the same holdings.
+    static constexpr qint64 DayEndLeadMs = 15000, FuturesLeadMs = 6000, FuturesLastStartMs = 2000,
+                            DayStartDelayMs = 1000;
+    struct DayTurn {
+        qint64 atMs = 0, futuresFrom = -1, reopenedAt = -1; // The last two are steady times.
+        qint64 furthest = 0;                                // The furthest the clock has been ahead since.
+        bool flowsQueued = false, clockChanged = false;
+        QMap<QString, AssetSnapshot> before, after;
+        QMap<QString, qint64> asked; // When, by snapshot.
+        QMap<QString, AssetQuote> quotes;
+    } turn;
+    qint64 wrongMidnight = 0;          // Has to be announced.
+    std::optional<qint64> clockOffset; // Wall clock minus steady clock.
+    QMap<QString, qint64> timed;       // When each account was asked, unless the wall clock was changed since.
+    void giveUpMidnight() {
+        // Until midnight has passed, no report can rely on it.
+        if (!std::exchange(turn.clockChanged, true) && turn.reopenedAt >= 0) wrongMidnight = turn.atMs;
+    }
+    // askedAt is a steady time.
+    void keepAroundMidnight(const AssetSnapshot& snapshot, qint64 askedAt) {
+        const auto span = readSpan(snapshot);
+        if (!turn.atMs || !span) return;
+        if (span->last <= turn.atMs) {
+            if (span->first < turn.atMs - DisplayFreshnessMs) return;
+            turn.before.insert(snapshot.accountScope, snapshot);
+        } else {
+            // What was asked for before midnight may arrive after it. Nobody knows on which side it was taken.
+            if (turn.reopenedAt < 0 || askedAt < turn.reopenedAt || span->first < turn.atMs ||
+                span->last > turn.atMs + DisplayFreshnessMs || turn.after.contains(snapshot.accountScope))
+                return;
+            turn.after.insert(snapshot.accountScope, snapshot);
+        }
+        turn.asked.insert(snapshot.id, askedAt + *clockOffset);
+    }
+    // The balances go with the lock or with the accounts. Whether the clock was right at that midnight
+    // remains to be seen, since a report may rely on it by now.
+    void forgetMidnightBalances() {
+        if (turn.reopenedAt < 0) turn = {};
+        turn.before.clear();
+        turn.after.clear();
+        turn.asked.clear();
+        turn.quotes.clear();
+        timed.clear();
+    }
+    // The same price comes over several ways, and what was received first may be handed over last.
+    void keepNewest(QMap<QString, AssetQuote>& kept, const AssetQuote& price) const {
+        const auto key = quoteKey(price);
+        const auto known = kept.constFind(key);
+        // A price that lies ahead was dated by a clock that has been set back since.
+        if (known == kept.cend() || priceTime(price.evidence) >= priceTime(known->evidence) ||
+            priceTime(known->evidence) > wall() + ClockMarginMs)
+            kept.insert(key, price);
+    }
+    // The last price before midnight is kept as it arrives. A moment later the first of the next day
+    // may replace it, and the clock of the exchange may already be past midnight.
+    void keepPrice(const AssetQuote& price) {
+        keepNewest(prices, price);
+        if (turn.atMs && qMax(price.evidence.receivedAtMs, price.evidence.sourceTimeMs) <= turn.atMs)
+            keepNewest(turn.quotes, price);
+    }
+    void watchMidnight() {
+        const auto earlier = now(), at = wall(), steady = now(), offset = at - steady,
+                   end = factories.dayEndMs ? factories.dayEndMs(at) : portfolioHistoryDayStart(at) + 86400000;
+        if (steady - earlier > 100) return; // Held up between the two clocks. A second later they are compared again.
+        const auto readAgain = [this](qint64 since, bool futuresOnly = false) {
+            for (auto& [id, e] : entries)
+                if ((!futuresOnly || e->futures) && e->sharedWith.isEmpty() && e->view.state == "complete" &&
+                    !e->suspended && !e->view.active && !e->queued && e->lastReadStartedAtMs < since && e->rested())
+                    e->queued = e->automaticQueued = true;
+        };
+        // A correction, at once or bit by bit, and a sleep move one clock against the other. By the right
+        // time what was read "before" this midnight may have come after it, or the other way round.
+        const auto moved = clockOffset ? offset - *clockOffset : 0;
+        if (!clockOffset || qAbs(moved) >= DayStartDelayMs) {
+            if (moved && qMin(at, at - moved) <= turn.atMs + DisplayFreshnessMs) giveUpMidnight();
+            clockOffset = offset;
+            timed.clear();
+        }
+        // Hours later only a clock set back, in one step or in many, tells that it was wrong: every
+        // sleep moves it forward.
+        turn.furthest = qMax(turn.furthest, offset);
+        if (turn.atMs && turn.furthest - offset >= ClockMarginMs) giveUpMidnight();
+        // Set back to before that midnight, which comes again. Once it had passed, a report may rely on it.
+        if (turn.atMs && at < turn.atMs - DayEndLeadMs && turn.reopenedAt < 0) turn = {};
+        if (end != turn.atMs && end - at <= DayEndLeadMs) {
+            turn = {};
+            turn.atMs = end;
+            turn.furthest = offset;
+            clockOffset = offset; // From here even a slow correction adds up.
+            for (const auto& snapshot : std::as_const(current))
+                if (timed.contains(snapshot.accountScope))
+                    keepAroundMidnight(snapshot, timed.value(snapshot.accountScope));
+            for (const auto& price : prices.values()) keepPrice(price);
+            readAgain(steady);
+        }
+        if (!turn.atMs || at > turn.atMs + DisplayFreshnessMs) return;
+        if (at <= turn.atMs) {
+            // An open futures position is worth what it was when it was read, so
+            // those accounts are read once more, just early enough for the reply.
+            // One that is being read right now has its turn a little later.
+            if (turn.atMs - at > FuturesLeadMs) return;
+            if (turn.futuresFrom < 0) turn.futuresFrom = steady;
+            if (turn.atMs - at >= FuturesLastStartMs) readAgain(turn.futuresFrom, true);
+            return;
+        }
+        if (at < turn.atMs + DayStartDelayMs) return;
+        if (turn.reopenedAt < 0) turn.reopenedAt = now();
+        readAgain(turn.reopenedAt); // Includes an account whose earlier read was still running at midnight.
+        // Exchanges list a transfer up to a minute late. Then the finished day can be read to its end.
+        if (!turn.flowsQueued && at >= turn.atMs + FundFlowTracking::ListingLagMs + DayStartDelayMs) {
+            turn.flowsQueued = true;
+            for (const auto& s : std::as_const(current))
+                if (CoinPerformance::inScope(s) && !flowQueue.contains(s.accountScope)) flowQueue.append(s.accountScope);
+            lastFlowCheckMs = now() - 15000;
+            earnScopeAttempts.clear();
+            lastEarnAttemptMs = now() - 60000;
+        }
+    }
     void queueAutomaticReads(){
         if(!enabled||!accountReadsAvailable(vault))return;
+        watchMidnight();
+        if(const auto wrong=std::exchange(wrongMidnight,0))emit q->midnightClockWrong(wrong);
         const auto at=now();
         // Coin deposit/withdrawal history: every 10 minutes per account, or now when asked.
         if(flow&&flowReads&&!flow->busy()&&at-lastFlowCheckMs>=15000){
@@ -427,12 +553,12 @@ struct PortfolioController::Private {
         }
         drive();
     }
-    QString bindingFor(const AccountRecord& account){
-        QCryptographicHash digest(QCryptographicHash::Sha256);digest.addData(identityDomain(IdentityDomain::CurrentAssetsCredentialBinding));
-        for(const auto& part:{account.provider,account.environment,account.market,account.region}){const auto value=part.toUtf8();digest.addData(QByteArray::number(value.size()));digest.addData(":");digest.addData(value);}
-        const bool ok=vault.withCredentials(account.id,[&](const CredentialSet& credentials){for(const auto& [name,value]:credentials){
-            digest.addData(name.toUtf8());digest.addData(":");digest.addData(QByteArray::number(value.size()));digest.addData(":");digest.addData(QByteArrayView(reinterpret_cast<const char*>(value.data()),qsizetype(value.size())));
-        }});return ok?QString::fromLatin1(digest.result().toHex()):QString{};
+    QString bindingFor(const AccountRecord& account) {
+        QString binding;
+        vault.withCredentials(account.id,[&](const CredentialSet& credentials) {
+            binding = assetsCredentialBinding(account,credentials);
+        });
+        return binding;
     }
     QMap<QString,QString> connectionBindings(){
         QMap<QString,QString> result;
@@ -441,7 +567,7 @@ struct PortfolioController::Private {
     }
     QString canonical(const QString& id)const{const auto i=entries.find(id);return i!=entries.end()&&!i->second->sharedWith.isEmpty()?i->second->sharedWith:id;}
     Entry* entry(const QString& id){const auto i=entries.find(canonical(id));return i==entries.end()?nullptr:i->second.get();}
-    void clear(){synchronizing=true;if(flow)flow->stop();flowScopeAttempts.clear();flowErrors.clear();flowBlocked.clear();flowQueue.clear();lastFlowCheckMs=-600000;coinJointAt=0;coinView={};coinTimer.stop();baselineReceipt=0;if(earn)earn->stop();earnAuthenticationBlocked.clear();earnScopeAttempts.clear();activeEarnScope.clear();lastEarnAttemptMs=-600000;clearBalanceStream();balanceSuppressed=false;poll.stop();automatic.stop();storageTimer.stop();latestDirty=false;initialPriceCheckpoint=true;initialPriceBatch=false;latestSaveFailed=historySaveFailed=false;pendingHistory.clear();savingHistoryScopes.clear();if(pricing)pricing->clear();emit q->aboutToReset();entries.clear();nextAutomaticStart.clear();current.clear();providerTotals.clear();prices.clear();jointHistoryAt=0;manifest.clear();comparisonBindings.clear();comparisonResetPending=false;latest.lock();history.lock();synchronizing=false;emit q->assetsChanged();emit q->changed();}
+    void clear(){synchronizing=true;forgetMidnightBalances();if(flow)flow->stop();flowScopeAttempts.clear();flowErrors.clear();flowBlocked.clear();flowQueue.clear();lastFlowCheckMs=-600000;coinJointAt=0;coinView={};coinTimer.stop();baselineReceipt=0;if(earn)earn->stop();earnAuthenticationBlocked.clear();earnScopeAttempts.clear();activeEarnScope.clear();lastEarnAttemptMs=-600000;clearBalanceStream();balanceSuppressed=false;poll.stop();automatic.stop();storageTimer.stop();latestDirty=false;initialPriceCheckpoint=true;initialPriceBatch=false;latestSaveFailed=historySaveFailed=false;pendingHistory.clear();savingHistoryScopes.clear();if(pricing)pricing->clear();emit q->aboutToReset();entries.clear();nextAutomaticStart.clear();current.clear();providerTotals.clear();prices.clear();jointHistoryAt=0;manifest.clear();comparisonBindings.clear();comparisonResetPending=false;latest.lock();history.lock();synchronizing=false;emit q->assetsChanged();emit q->changed();}
     void flushStorage(){
         if(!vault.isUnlocked())return;QString error;
         if(latestDirty&&!latest.isWriting()){
@@ -469,7 +595,7 @@ struct PortfolioController::Private {
     void synchronize(){
         if(!accountReadsAvailable(vault)){clear();return;}if(synchronizing)return;synchronizing=true;
         QString next;const auto records=vault.accounts();for(const auto& a:records)next+=a.id+":"+a.credentialRef+":"+a.provider+":"+a.environment+":"+a.region+";";
-        if(next==manifest){synchronizing=false;return;}clearBalanceStream();balanceSuppressed=false;if(pricing)pricing->clear();providerTotals.clear();emit q->aboutToReset();entries.clear();current.clear();prices.clear();pendingHistory.clear();jointHistoryAt=0;initialPriceCheckpoint=true;initialPriceBatch=false;manifest=next;
+        if(next==manifest){synchronizing=false;return;}clearBalanceStream();balanceSuppressed=false;if(pricing)pricing->clear();providerTotals.clear();emit q->aboutToReset();entries.clear();current.clear();prices.clear();forgetMidnightBalances();pendingHistory.clear();jointHistoryAt=0;initialPriceCheckpoint=true;initialPriceBatch=false;manifest=next;
         QMap<QString,QString> brokerGroups;
         for(const auto& a:records){if(a.provider=="jupiter")continue;auto item=std::make_unique<Entry>();item->view.account=a;
             if (AccountModel::isProviderSuspended(a.provider)) {
@@ -481,7 +607,7 @@ struct PortfolioController::Private {
             }
             item->binding=bindingFor(a);
             if(AccountModel::retiredEnvironment(a)){ // Kept so an older vault opens; never read.
-                item->queued=false;item->view.state="unsupported";item->view.stage="지원이 끝난 모의·테스트넷 연결입니다. 계좌·연결에서 삭제하세요.";
+                item->queued=false;item->view.state="unsupported";item->view.stage="지원이 끝난 모의·테스트넷 연결입니다. 내 계좌에서 삭제하세요.";
                 entries.emplace(a.id,std::move(item));continue;
             }
             const auto group=a.provider+":"+a.environment+":"+a.credentialRef;
@@ -535,10 +661,10 @@ struct PortfolioController::Private {
         };
         QString error;if(vault.isUnlocked()&&latest.exists()&&latest.open(false,&error)){
             for(const auto& s:latest.snapshots())if(acceptsSaved(s))current[s.accountScope]=s;
-            for(const auto& p:latest.quotes())prices[quoteKey(p)]=p;
+            for(const auto& p:latest.quotes())keepNewest(prices,p);
         }else if(vault.isUnlocked()&&!latest.exists()&&history.exists()&&history.open(false,&error)){
             for(const auto& s:history.snapshots())if(acceptsSaved(s)&&(!current.contains(s.accountScope)||current[s.accountScope].timeMs<s.timeMs))current[s.accountScope]=s;
-            for(const auto& p:history.quotes())prices[quoteKey(p)]=p;
+            for(const auto& p:history.quotes())keepNewest(prices,p);
         }
         comparisonBindings=connectionBindings();comparisonResetPending=false;
         synchronizing=false;
@@ -567,9 +693,12 @@ struct PortfolioController::Private {
         auto snapshot=capture.snapshot;snapshot.connectionId=e.view.account.id;snapshot.connectionBinding=e.binding;
         if(!e.broker)for(auto it=current.begin();it!=current.end();)if(it->connectionId==snapshot.connectionId&&it.key()!=snapshot.accountScope)it=current.erase(it);else ++it;
         e.cycleScopes.insert(snapshot.accountScope);e.view.accountScope=snapshot.accountScope;current[snapshot.accountScope]=snapshot;e.beforeId=snapshot.id;e.view.receivedAtMs=snapshot.timeMs;
-        for(const auto& p:capture.quotes)prices[quoteKey(p)]=p;
+        for(const auto& p:capture.quotes)keepPrice(p);
         queuePrices();
         if(!vault.isUnlocked())return true;
+        // A trading screen asks by itself, and nobody notes when. What it read says nothing about midnight.
+        if(newSnapshot&&!e.suspended){timed[snapshot.accountScope]=e.lastReadStartedAtMs;keepAroundMidnight(snapshot,e.lastReadStartedAtMs);}
+        else if(newSnapshot)timed.remove(snapshot.accountScope);
         latestDirty=true;e.view.storageStatus="최신 조회 성공 · 마지막 자료 저장 대기";
         const auto at=QDateTime::currentMSecsSinceEpoch();
         // History joins every live connection at one instant so a later checkpoint can
@@ -642,10 +771,12 @@ struct PortfolioController::Private {
             e.age.start();e.view.elapsedMs=0;e.cycleScopes.clear();e.lastReadStartedAtMs=now();e.streamPending=false;
             if(e.broker){
                 if(!e.broker->authenticated()){
-                    if(e.authenticateAttempted){e.view.state="authentication_required";e.view.stage="계좌 관리에서 ‘연결·재인증’을 눌러 주세요.";e.queued=false;continue;}
+                    if(e.authenticateAttempted){e.view.state="authentication_required";e.view.stage="내 계좌에서 ‘다시 인증’을 눌러 주세요.";e.queued=false;continue;}
                     e.authenticateAttempted=true;e.view.state="authenticating";e.view.active=true;e.broker->authenticate();
                 }else{e.choices=e.broker->accountChoices();e.view.state="selecting";e.view.active=true;}
-            }else{e.view.state="reading";e.view.active=true;if(!beginAssets(e)){e.view.active=false;e.view.state="failed";e.view.stage=e.status();e.queued=false;}}
+            }else{
+                e.beforeId=e.capture().snapshot.id; // Whatever arrived until now is not the result of this read.
+                e.view.state="reading";e.view.active=true;if(!beginAssets(e)){e.view.active=false;e.view.state="failed";e.view.stage=e.status();e.queued=false;}}
             if(e.view.active){++active;credentialActive.insert(e.view.account.credentialRef);}
         }
         for(auto& [id,p]:entries)if(!p->sharedWith.isEmpty()){auto* source=entry(p->sharedWith);if(source){const auto account=p->view.account;p->view=source->view;p->view.account=account;p->view.shared=true;}}
@@ -712,7 +843,7 @@ PortfolioController::PortfolioController(Vault& v,QObject* parent,Factories fact
         });
         connect(d_->pricing.get(),&PublicKrwPrices::completed,this,[this](const QList<AssetQuote>& updates){
             if(!accountReadsAvailable(d_->vault))return;
-            for(const auto& p:updates)d_->prices[d_->quoteKey(p)]=p;
+            for(const auto& p:updates)d_->keepPrice(p);
             // The first usable pricing cycle must join the saved balances
             // promptly; otherwise a quick relock leaves an unpriced cache.
             // Subsequent market ticks keep the ten-second write debounce.
@@ -729,6 +860,12 @@ PortfolioController::PortfolioController(Vault& v,QObject* parent,Factories fact
     connect(&d_->automatic,&QTimer::timeout,this,[this]{d_->queueAutomaticReads();});
     connect(&v,&Vault::aboutToLock,this,[this]{d_->clear();});
     connect(&v,&Vault::stateChanged,this,[this]{QTimer::singleShot(0,this,[this]{d_->synchronize();});});
+    connect(&v, &Vault::accountAliasChanged, this, [this](const QString& id, const QString& alias) {
+        const auto entry = d_->entries.find(id); // Shared keys still have distinct market aliases.
+        if (entry == d_->entries.end()) return;
+        entry->second->view.account.alias = alias;
+        emit changed();
+    });
     connect(&v,&Vault::accountsChanged,this,[this]{
         // Drop availability synchronously, before the queued rebuild can expose
         // the old connection selection. Only the date of a detected change is retained across lock.
@@ -766,7 +903,7 @@ bool PortfolioController::canReconnectConnection(const QString& id) const {
 bool PortfolioController::reconnectConnection(const QString& id) {
     if(!canReconnectConnection(id))return false;
     if(id==d_->balanceConnection){d_->balanceSuppressed=false;d_->clearBalanceStream();}
-    auto* e=d_->entry(id);e->queued=false;e->stopRequested=false;e->choices.clear();e->cycleScopes.clear();e->age.start();e->view.active=true;
+    auto* e=d_->entry(id);e->queued=false;e->stopRequested=false;e->choices.clear();e->cycleScopes.clear();e->age.start();e->lastReadStartedAtMs=d_->now();e->view.active=true;
     if(e->broker){e->authenticateAttempted=true;e->view.state="authenticating";e->broker->authenticate();}
     else {e->view.state="reading";const bool started=e->okx?e->okx->reconnectAssets():e->hyperliquid?e->hyperliquid->refreshAssets():e->spot?e->spot->reconnectAssets():e->futures->reconnectAssets();
         if(!started){e->view.active=false;e->view.state="failed";emit changed();return false;}}
@@ -803,6 +940,11 @@ void PortfolioController::suspend(const QString& id,bool suspended){
 }
 QList<PortfolioConnection> PortfolioController::connections()const{QList<PortfolioConnection> out;if(d_->comparisonResetPending)return out;for(const auto& [id,e]:d_->entries)out.append(e->view);return out;}
 QList<AssetSnapshot> PortfolioController::snapshots()const{return accountReadsAvailable(d_->vault)?d_->current.values():QList<AssetSnapshot>{};}
+DayClose PortfolioController::lastDayClose() const {
+    if (!d_->vault.isUnlocked() || d_->synchronizing || d_->comparisonResetPending) return {};
+    const auto& turn = d_->turn;
+    return {turn.atMs, turn.before.values(), turn.after.values(), turn.asked, turn.quotes.values(), turn.clockChanged};
+}
 std::optional<WalletReadSummary> PortfolioController::completedWalletRead(const QString& id) const {
     if (d_->comparisonResetPending || !accountReadsAvailable(d_->vault)) return {};
     const auto* entry = d_->entry(id);

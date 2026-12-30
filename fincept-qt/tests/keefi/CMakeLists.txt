@@ -7,6 +7,9 @@ endforeach()
 # Qt's own accessibility tests activate the platform directly: setActive()
 # alone only notifies observers and leaves offscreen accessibility disabled.
 target_link_libraries(tst_keefi_chart_indicator_picker PRIVATE Qt6::GuiPrivate)
+if(WIN32)
+    target_link_libraries(tst_keefi_chart_design PRIVATE psapi) # GetProcessMemoryInfo
+endif()
 add_executable(tst_keefi_market_flow_presentation tst_market_flow_presentation.cpp)
 target_link_libraries(tst_keefi_market_flow_presentation PRIVATE keefi_trading Qt6::Test)
 add_test(NAME keefi_market_flow_presentation COMMAND tst_keefi_market_flow_presentation)
@@ -393,7 +396,7 @@ set_tests_properties(keefi_vault keefi_security keefi_local_window keefi_integra
 # diagnostics; individual operation waits and behavioral assertions are unchanged.
 set_tests_properties(keefi_local_window PROPERTIES TIMEOUT 420 RUN_SERIAL TRUE)
 
-foreach(_suite record_transfer portfolio swap_journal price_archive assets trading upbit upbit_announcements binance binance_earn fund_flows binance_balance_stream binance_usdm futures_trading toss kis kiwoom ls bithumb bithumb_trading okx okx_events okx_trading broker_trading kiwoom_trading ls_trading)
+foreach(_suite record_transfer portfolio day_close swap_journal price_archive assets trading upbit upbit_announcements binance binance_earn fund_flows binance_balance_stream binance_usdm futures_trading toss kis kiwoom ls bithumb bithumb_trading okx okx_events okx_trading broker_trading kiwoom_trading ls_trading)
     add_executable(tst_keefi_${_suite} tst_${_suite}.cpp)
     target_link_libraries(tst_keefi_${_suite} PRIVATE keefi_trading Qt6::Test)
     add_test(NAME keefi_${_suite} COMMAND tst_keefi_${_suite})
@@ -583,6 +586,9 @@ set_tests_properties(keefi_profile_upgrade_dialog PROPERTIES TIMEOUT 90 ENVIRONM
 add_executable(tst_keefi_collector_runtime tst_collector_runtime.cpp
     ../../src/keefi/collector/CollectorRuntime.cpp ../../src/keefi/collector/CollectorRuntime.h)
 target_link_libraries(tst_keefi_collector_runtime PRIVATE keefi_trading Qt6::Test)
+if(WIN32)
+    target_link_libraries(tst_keefi_collector_runtime PRIVATE psapi) # GetProcessMemoryInfo
+endif()
 add_test(NAME keefi_collector_runtime COMMAND tst_keefi_collector_runtime)
 set_tests_properties(keefi_collector_runtime PROPERTIES TIMEOUT 300)
 
@@ -615,3 +621,20 @@ if(WIN32)
     add_executable(keefi_update_handoff_probe update_handoff_probe.cpp)
     target_link_libraries(keefi_update_handoff_probe PRIVATE keefi_ui)
 endif()
+
+add_executable(tst_keefi_report_journal tst_report_journal.cpp)
+target_link_libraries(tst_keefi_report_journal PRIVATE keefi_trading Qt6::Test)
+add_test(NAME keefi_report_journal COMMAND tst_keefi_report_journal)
+set_tests_properties(keefi_report_journal PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_executable(tst_keefi_report_page tst_report_page.cpp)
+target_link_libraries(tst_keefi_report_page PRIVATE keefi_ui Qt6::Test)
+add_test(NAME keefi_report_page COMMAND tst_keefi_report_page)
+set_tests_properties(keefi_report_page PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_executable(tst_keefi_report_history tst_report_history.cpp)
+target_link_libraries(tst_keefi_report_history PRIVATE keefi_trading Qt6::Test)
+add_test(NAME keefi_report_history COMMAND tst_keefi_report_history)
+set_tests_properties(keefi_report_history PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+add_executable(tst_keefi_report_ai tst_report_ai.cpp)
+target_link_libraries(tst_keefi_report_ai PRIVATE keefi_ui Qt6::Test)
+add_test(NAME keefi_report_ai COMMAND tst_keefi_report_ai)
+set_tests_properties(keefi_report_ai PROPERTIES TIMEOUT 90 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

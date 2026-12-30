@@ -111,6 +111,19 @@ target_sources(keefi_trading PRIVATE src/keefi/BinanceEarnProtocol.cpp src/keefi
 target_sources(keefi_trading PRIVATE src/keefi/FundFlowRequests.h src/keefi/FundFlowProtocol.cpp src/keefi/FundFlowProtocol.h
     src/keefi/FundFlowTracking.cpp src/keefi/FundFlowTracking.h src/keefi/FundFlowCollector.cpp src/keefi/FundFlowCollector.h
     src/keefi/CoinPerformance.cpp src/keefi/CoinPerformance.h)
+target_sources(keefi_trading PRIVATE
+    src/keefi/PrivateRecordFile.h src/keefi/AccountBinding.h
+    src/keefi/ReportHistory.cpp src/keefi/ReportHistory.h src/keefi/ReportRequests.h
+    src/keefi/ReportRefresh.cpp src/keefi/ReportRefresh.h
+    src/keefi/ReportAnalytics.cpp src/keefi/ReportAnalytics.h
+    src/keefi/ReviewAssist.cpp src/keefi/ReviewAssist.h
+    src/keefi/ReportJournal.cpp src/keefi/ReportJournal.h
+    src/keefi/ReportGrouping.cpp src/keefi/ReportGrouping.h
+    src/keefi/ReportProjection.cpp src/keefi/ReportProjection.h
+    src/keefi/ReportStore.cpp src/keefi/ReportStore.h
+    src/keefi/JournalFile.cpp src/keefi/JournalFile.h
+    src/keefi/JournalMatch.cpp src/keefi/JournalMatch.h
+    src/keefi/JournalImport.cpp src/keefi/JournalImport.h)
 target_sources(keefi_trading PRIVATE src/keefi/ResponseJournal.cpp src/keefi/ResponseJournal.h)
 target_sources(keefi_trading PRIVATE src/keefi/ValuationPreferences.cpp src/keefi/ValuationPreferences.h)
 target_sources(keefi_trading PRIVATE src/keefi/OkxFuturesReadController.cpp src/keefi/OkxFuturesReadController.h)
@@ -199,6 +212,10 @@ target_sources(keefi_ui PRIVATE
     src/keefi/LocalWindowSession.cpp
     src/keefi/LocalWindowOptions.cpp
     src/keefi/LocalWindowHelpers.cpp src/keefi/LocalWindowHelpers_p.h)
+target_sources(keefi_ui PRIVATE src/keefi/JournalDialogs.cpp src/keefi/JournalDialogs.h
+    src/keefi/ReportPage.cpp src/keefi/ReportPage.h src/keefi/ReportTable.h
+    src/keefi/ReportStatsView.cpp src/keefi/ReportStatsView.h
+    src/keefi/ReviewPanel.cpp src/keefi/ReviewPanel.h)
 target_sources(keefi_ui PRIVATE src/keefi/ReleaseUpdater.cpp src/keefi/ReleaseUpdater.h src/keefi/ReleaseUpdateManifest.cpp)
 target_sources(keefi_ui PRIVATE src/keefi/KeefiTheme.cpp src/keefi/KeefiTheme.h
     src/keefi/KeefiFonts.cpp src/keefi/KeefiFonts.h resources/keefi_fonts.qrc resources/keefi_notices.qrc)
@@ -258,8 +275,11 @@ add_executable(keefi-collector src/keefi/collector/collector_main.cpp
 target_link_libraries(keefi-collector PRIVATE keefi_trading Qt6::Core Qt6::Network Qt6::WebSockets)
 target_include_directories(keefi-collector PRIVATE src)
 target_compile_definitions(keefi-collector PRIVATE KEEFI_COLLECTOR_REVISION="coinflow@${_keefi_collector_revision}")
-set(KEEFI_RELEASE_VERSION "0.18.1")
-set(KEEFI_RELEASE_BUILD "112")
+if(WIN32)
+    target_link_libraries(keefi-collector PRIVATE psapi) # GetProcessMemoryInfo
+endif()
+set(KEEFI_RELEASE_VERSION "0.19.0")
+set(KEEFI_RELEASE_BUILD "113")
 qt_add_executable(KEEFI MACOSX_BUNDLE WIN32 src/keefi/main.cpp)
 target_link_libraries(KEEFI PRIVATE keefi_ui keefi_security)
 target_compile_definitions(KEEFI PRIVATE KEEFI_RELEASE_BUILD_NUMBER=${KEEFI_RELEASE_BUILD} KEEFI_APPLICATION_VERSION="${KEEFI_RELEASE_VERSION}")

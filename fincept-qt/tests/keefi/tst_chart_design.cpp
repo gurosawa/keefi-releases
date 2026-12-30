@@ -32,7 +32,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QSignalSpy>
-#include <sys/resource.h>
+#ifdef Q_OS_WIN
+#  include <QtCore/qt_windows.h>
+#  include <psapi.h>
+#else
+#  include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <QDateTime>
 #include <QDir>
@@ -355,6 +360,14 @@ class ChartDesignTest final : public QObject {
                 auto* control=workspace.findChild<QWidget*>(name);QVERIFY(control);QVERIFY(toolbar->isAncestorOf(control));
                 if(control->isVisible())QVERIFY2(toolbar->rect().contains(QRect(control->mapTo(toolbar,QPoint()),control->size())),name);
             }
+            auto* live = workspace.findChild<QPushButton*>("chartReturnToLive");
+            QVERIFY(live && live->height() >= 44);
+            const auto* timeframes = workspace.findChild<QWidget*>("chartWorkspaceTimeframeButtons");
+            for (auto* interval : timeframes->findChildren<QAbstractButton*>()) {
+                if (!interval->isVisible()) continue;
+                QVERIFY2(interval->width() >= 44 && interval->height() >= 44, qPrintable(interval->objectName()));
+                QVERIFY(toolbar->rect().contains(QRect(interval->mapTo(toolbar, QPoint()), interval->size())));
+            }
             if(toolbar->property("timeframeFolded").toBool())QVERIFY(toolbar->property("styleFolded").toBool());
             if(toolbar->property("styleFolded").toBool())QVERIFY(toolbar->property("gridFolded").toBool());
         }
@@ -583,7 +596,7 @@ class ChartDesignTest final : public QObject {
             const auto closeDialog=qScopeGuard([&]{dialog->reject();});
             auto* scroll=dialog->findChild<QScrollArea*>();auto* buttons=dialog->findChild<QDialogButtonBox*>();QVERIFY(scroll&&buttons);
             QCOMPARE(scroll->horizontalScrollBar()->maximum(),0);QVERIFY(scroll->verticalScrollBar()->maximum()>0);
-            auto* close=buttons->button(QDialogButtonBox::Close);QVERIFY(close);QCOMPARE(close->text(),QStringLiteral("Close"));
+            auto* close=buttons->button(QDialogButtonBox::Close);QVERIFY(close);QCOMPARE(close->text(),QStringLiteral("닫기"));
             for(const auto* button:dialog->findChildren<QPushButton*>())QVERIFY(button->width()>=44&&button->height()>=44);
             inspected=true;
         });
@@ -1005,9 +1018,37 @@ class ChartDesignTest final : public QObject {
                 receipts.append(QJsonObject{{"capture",name},{"viewportWidth",viewport.width()},{"viewportHeight",viewport.height()},{"pricePlotHeight",source.series().available?QJsonValue(view->pricePlotHeight()):QJsonValue(QJsonValue::Null)},{"chartVisible",view->findChild<QWidget*>("marketCandlesChart")->isVisible()},
                     {"panes",QJsonArray::fromStringList(preferences->visiblePanes("coin"))},{"paneVisible",pane->isVisible()},{"scrollX",scroll->horizontalScrollBar()->maximum()},{"scrollY",scroll->verticalScrollBar()->maximum()},{"actions",actions}});
                 QVERIFY(shell.grab().save(QDir(destination).filePath(name+".png")));
-                if(source.series().available)QVERIFY2(view->pricePlotHeight()>=200,qPrintable(name+" price field "+QString::number(view->pricePlotHeight())));else QVERIFY(!view->findChild<QWidget*>("marketCandlesChart")->isVisible());QCOMPARE(scroll->horizontalScrollBar()->maximum(),0);
+                auto* chart = view->findChild<QWidget*>("marketCandlesChart");
+                QVERIFY(chart);
+                if (state == "delayed") {
+                    // Match unavailableCandleStatesHaveDistinctPublicPresentation:
+                    // the last verified bars are display-only and belong to this selection.
+                    const auto retained = source.displayObservation();
+                    QVERIFY(!source.series().available && source.series().candles.isEmpty() && !source.series().forming);
+                    QVERIFY(!retained.available && retained.delayed && !retained.forming);
+                    QCOMPARE(retained.identity, QString("coin:upbit:KRW-BTC"));
+                    QCOMPARE(retained.intervalMs, 60000);
+                    QCOMPARE(retained.candles.size(), 200);
+                    QVERIFY(chart->isVisible());
+                    QVERIFY(!workspace->chartStudies().available);
+                    auto* status = workspace->findChild<QLabel*>("marketCandlesStatus");
+                    QVERIFY(status && status->isVisible());
+                    QCOMPARE(plainLabelText(*status), QStringLiteral("지연 · 마지막 확인 구간"));
+                } else if (source.series().available) {
+                    QVERIFY(chart->isVisible());
+                    QVERIFY2(view->pricePlotHeight() >= 200, qPrintable(name + " price field " + QString::number(view->pricePlotHeight())));
+                } else {
+                    QVERIFY(!chart->isVisible());
+                    QVERIFY(source.displayObservation().candles.isEmpty());
+                }
+                QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
                 if(viewport.height()>=900)QCOMPARE(scroll->verticalScrollBar()->maximum(),0);
                 QVERIFY(workspace->findChild<QLabel*>("chartWorkspacePositionText")->text().isEmpty());QVERIFY(view->priceLines().isEmpty());
+            }
+            if (state == "delayed") {
+                workspace->setIdentity("coin:upbit:KRW-OTHER");
+                QTRY_VERIFY(!workspace->findChild<QWidget*>("marketCandlesChart")->isVisible());
+                QVERIFY(source.displayObservation().candles.isEmpty());
             }
             auto* instrumentPanel=test::openInstrumentPanel(*workspace);QVERIFY(instrumentPanel);
             auto* watch=instrumentPanel->findChild<QAbstractButton*>("chartBrowserScope_watch");QVERIFY(watch);QTest::mouseClick(watch,Qt::LeftButton);QCoreApplication::processEvents();
@@ -1039,10 +1080,23 @@ class ChartDesignTest final : public QObject {
         for(int i=0;i<30;++i){runner->request(input,asOf,context,includeStrong?QSet<QString>{"whales","strong"}:QSet<QString>{"whales"});QTRY_COMPARE_WITH_TIMEOUT(results,i+1,3500);QVERIFY(applies.last()>0);
             QElapsedTimer render;render.start();QCoreApplication::processEvents();const auto frame=workspace.grab();QVERIFY(!frame.isNull());const auto elapsed=render.nsecsElapsed();renders.append(elapsed);
             samples.append(QJsonObject{{"workerNs",double(workers.last())},{"widgetApplyNs",double(applies.last())},{"processAndRenderNs",double(elapsed)}});}
-        const auto elapsed=total.elapsed();std::sort(workers.begin(),workers.end());std::sort(applies.begin(),applies.end());std::sort(renders.begin(),renders.end());struct rusage usage{};getrusage(RUSAGE_SELF,&usage);
+        const auto elapsed=total.elapsed();std::sort(workers.begin(),workers.end());std::sort(applies.begin(),applies.end());std::sort(renders.begin(),renders.end());
+#ifdef Q_OS_WIN
+        PROCESS_MEMORY_COUNTERS usage{};
+        usage.cb = sizeof(usage);
+        QVERIFY(GetProcessMemoryInfo(GetCurrentProcess(), &usage, usage.cb));
+        const double peakRss = double(usage.PeakWorkingSetSize);
+        const auto rssUnit = QStringLiteral("bytes");
+#else
+        struct rusage usage{};
+        QCOMPARE(getrusage(RUSAGE_SELF, &usage), 0);
+        const double peakRss = double(usage.ru_maxrss);
+        const auto rssUnit = QStringLiteral("bytes on macOS; KiB on Linux");
+#endif
+        QVERIFY(peakRss > 0);
         const QJsonObject receipt{{"strongEnabled",includeStrong},{"bars",200},{"trades",10000},{"runs",30},{"fixtureStartMs",1792713600000.0},{"firstTradeId","1"},{"lastTradeId","10000"},{"elapsedMs",double(elapsed)},
             {"workerMedianNs",double((workers[14]+workers[15])/2)},{"workerP95Ns",double(workers[28])},{"widgetApplyMedianNs",double((applies[14]+applies[15])/2)},{"widgetApplyP95Ns",double(applies[28])},
-            {"processAndRenderMedianNs",double((renders[14]+renders[15])/2)},{"processAndRenderP95Ns",double(renders[28])},{"peakRssPlatformUnits",double(usage.ru_maxrss)},{"peakRssUnit","bytes on macOS; KiB on Linux"},
+            {"processAndRenderMedianNs",double((renders[14]+renders[15])/2)},{"processAndRenderP95Ns",double(renders[28])},{"peakRssPlatformUnits",peakRss},{"peakRssUnit",rssUnit},
             {"note","Same synthetic fixture as runner benchmark. Apply includes real MarketCandlesView projection and synchronous Workspace slots; render measures processEvents + QWidget::grab, separately. No live account or network."},{"samples",samples}};
         QFile file(destination);QVERIFY(file.open(QIODevice::WriteOnly));file.write(QJsonDocument(receipt).toJson());qInfo().noquote()<<QJsonDocument(receipt).toJson(QJsonDocument::Compact);
     }

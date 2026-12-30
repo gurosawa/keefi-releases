@@ -77,6 +77,7 @@ class PublicMarketCatalogTest final : public QObject {
     Q_OBJECT
   private slots:
     void incrementalPricesFollowCatalogueOrderAndCatchUpMissedChanges();
+    void theStreamHasTheLastWordOnAnInstant();
     void pricesLinkAfterFirstQuoteAndRetainLastNonemptyMarketList();
     void hiddenMetadataDemandRefreshesOnlyOfficialList();
     void metadataOnlyKeepsPricesAndSharesRateLimitCooldown();
@@ -125,6 +126,47 @@ void PublicMarketCatalogTest::incrementalPricesFollowCatalogueOrderAndCatchUpMis
     transport.reply(2, marketsResponse({"KRW-C","KRW-B"}));
     QCOMPARE(catalog.quotesSince(seen), (QList<AssetQuote>{expected.last(), expected.first()}));
     QCOMPARE(catalog.marketCodes(), (QSet<QString>{"KRW-C","KRW-B"}));
+}
+
+void PublicMarketCatalogTest::theStreamHasTheLastWordOnAnInstant() {
+    ManualTransport transport, pricingTransport;
+    qint64 elapsed = 0;
+    PublicMarketCatalog catalog(&transport, nullptr, [&]{ return elapsed; });
+    PublicQuoteStream stream(PublicQuoteStream::Provider::Upbit, std::make_unique<FakeSocket>());
+    catalog.setStream(&stream); catalog.refresh(); transport.reply(0, marketsResponse());
+    PublicKrwPrices prices(&pricingTransport);
+    prices.setPublicMarketCatalog(&catalog);
+    AssetComponent component; component.asset = "SYN"; component.quantity = "2";
+    AssetSnapshot holding; holding.components = {component};
+    const auto at = QDateTime::currentMSecsSinceEpoch() - 1000;
+    emit stream.ticks({marketTick("SYN","100",at)});
+    prices.refresh({holding}); QTRY_VERIFY(!prices.busy());
+    QStringList passedOn;
+    connect(&prices, &PublicKrwPrices::completed, this, [&](const auto& batch){ for (const auto& quote : batch) passedOn << quote.price; });
+    // Two trades of one millisecond with the end of a round between them.
+    emit stream.ticks({marketTick("SYN","101",at)});
+    QCOMPARE(catalog.rowForMarket("KRW-SYN").price, "101"); QCOMPARE(passedOn, QStringList{"101"});
+    // The same price once more and an older one change no row. A reply may have been taken between the trades, and a
+    // day may have ended before it: what the stream had until then is passed on all the same.
+    const auto known = rowState(catalog);
+    emit stream.ticks({marketTick("SYN","101.0",at),marketTick("SYN","99",at-1)});
+    const QStringList all{"101", "101.0", "99"};
+    QCOMPARE(rowState(catalog), known); QCOMPARE(passedOn, all);
+    elapsed = 350; QTRY_COMPARE_WITH_TIMEOUT(transport.sent.size(), 2, 1000);
+    transport.reply(1, quoteResponse("100", at)); elapsed = 700;
+    QTRY_VERIFY_WITH_TIMEOUT(!catalog.busy(), 1000); QVERIFY(!catalog.status().contains(QStringLiteral("실패")));
+    QCOMPARE(rowState(catalog), known);
+    prices.setPublicQuotes(catalog.quotes(), {}); QCOMPARE(passedOn, all);
+    // A price whose time has not come yet waits for it like any other.
+    const auto ahead = QDateTime::currentMSecsSinceEpoch() + 300;
+    emit stream.ticks({marketTick("SYN","103",ahead+1),marketTick("SYN","102",ahead)}); QCOMPARE(passedOn, all);
+    QTRY_COMPARE_WITH_TIMEOUT(passedOn, all + QStringList({"102", "103"}), 2000);
+    // Not from a catalogue that has been taken away, nor for a market that nobody holds.
+    passedOn.clear(); prices.refresh({}); emit stream.ticks({marketTick("SYN","98",at-2)}); QVERIFY(passedOn.isEmpty());
+    prices.refresh({holding}); QTRY_VERIFY(!prices.busy()); passedOn.clear();
+    emit stream.ticks({marketTick("SYN","97",at-3)}); QCOMPARE(passedOn, QStringList{"97"});
+    prices.setPublicMarketCatalog(nullptr);
+    emit stream.ticks({marketTick("SYN","96",at-4)}); QCOMPARE(passedOn, QStringList{"97"});
 }
 
 void PublicMarketCatalogTest::pricesLinkAfterFirstQuoteAndRetainLastNonemptyMarketList() {

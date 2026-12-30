@@ -22,12 +22,15 @@ void observe(AssetCapture& c,const QList<OrderRecord>& rows,const AssetEvidence&
 }
 }
 AssetCapture captureExchangeAssets(const AccountRecord& a,const QString& scope,const MarketSnapshot& raw,qint64 received,qint64 historyReceived,
-    bool complete,bool reconciled,const QString& coverage,const QList<OrderRecord>& history){
+    bool complete,bool reconciled,const QString& coverage,const QList<OrderRecord>& history,qint64 secondReceived){
+    // Only a new reply with the balance makes a new snapshot. It is known once its last part has arrived, and every part keeps the time of its own reply.
     AssetCapture c;if(scope.isEmpty()||received<=0)return c;c.snapshot=snapshot(a,scope,received,coverage);auto& s=c.snapshot;
+    s.timeMs=qMax(received,secondReceived);
     s.balanceComplete=complete;s.reconciled=reconciled;s.evidence={a.provider+" 공식 잔고",origin(a.provider),s.accountScope,0,received,complete};
     if(a.market=="usdm_futures")s.evidence.url="https://fapi.binance.com/fapi/v3/account";
     if(a.provider=="okx")s.evidence.url=a.region=="us"?"https://us.okx.com":a.region=="eea"?"https://eea.okx.com":"https://openapi.okx.com";
     for(const auto& b:raw.balances){AssetComponent part;part.valuationGroup=b.section.isEmpty()?a.market:b.section;part.id=part.valuationGroup+":"+b.asset;part.asset=b.asset;part.evidence=s.evidence;
+        if(b.section=="funding"&&secondReceived>0)part.evidence.receivedAtMs=secondReceived;
         if(!b.equity.isEmpty()){part.kind=AssetComponentKind::Equity;part.quantity=b.equity;}
         else{part.kind=AssetComponentKind::Holding;part.quantity=decimal::valid(b.free)&&decimal::valid(b.locked)?decimal::add(b.free,b.locked):QString{};}
         if(a.market=="usdm_futures")for(const auto& v:raw.data.value(Operation::Account).value("assets").toArray())if(v.toObject().value("asset")==b.asset){
@@ -44,6 +47,7 @@ AssetCapture captureExchangeAssets(const AccountRecord& a,const QString& scope,c
         part.kind = AssetComponentKind::PositionNotional;
         part.valuationGroup = "positions";
         part.evidence = s.evidence;
+        if (secondReceived > 0) part.evidence.receivedAtMs = secondReceived;
         s.components.append(part);
     }
     const auto quote=raw.data.value(Operation::Quote),rules=raw.data.value(Operation::Rules);const auto price=quote.value("price").toString();

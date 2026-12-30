@@ -54,7 +54,7 @@ struct PublicKrwPrices::Private {
     QList<AssetQuote> updates;QString message;PublicPriceReport report;quint64 token=0;Operation operation=Operation::Markets;
     QMap<QString,AssetQuote> references;
     QMap<QString,AssetQuote> publicCache;
-    QMetaObject::Connection catalogConnection;
+    QMetaObject::Connection catalogConnection, overtakenConnection;
     quint64 catalogRevision = 0;
     struct DeferredPrice { QMap<qint64,AssetQuote> candidates;qint64 conflictedThrough=0; };
     QMap<QString,DeferredPrice> deferred;
@@ -100,15 +100,33 @@ struct PublicKrwPrices::Private {
         }
         candidates[e.sourceTimeMs]=quote;
         // Preserve the first maturity deadline under a continuous stream, plus
-        // the newest candidate. Both this queue and market count are bounded.
-        while(candidates.size()>2){auto middle=candidates.begin();++middle;candidates.erase(middle);}
+        // every price which two seconds of it can bring: one each second and one
+        // more at midnight. Both this queue and market count are bounded.
+        while(candidates.size()>4){auto second=candidates.begin();++second;candidates.erase(second);}
         scheduleActivation();return true;
     }
-    void accepted(const QString& key,qint64 sourceTime){
-        auto state=deferred.find(key);if(state==deferred.end())return;
-        if(sourceTime>state->conflictedThrough)state->conflictedThrough=0;
-        while(!state->candidates.isEmpty()&&state->candidates.firstKey()<=sourceTime)state->candidates.erase(state->candidates.begin());
-        if(state->candidates.isEmpty()&&!state->conflictedThrough)deferred.erase(state);
+    bool watches(const QString& market)const{return wanted.contains(market)||(!binanceWanted.isEmpty()&&market=="KRW-USDT");}
+    // The newest price known of a market, whichever way it came. A disputed one gives way to a newer time only.
+    void remember(const QString& key,const AssetQuote& quote){
+        const auto known=references.constFind(key);
+        if(known==references.cend()||(known->evidence.complete?observedLater(quote,*known):quote.evidence.sourceTimeMs>known->evidence.sourceTimeMs))
+            references[key]=quote;
+    }
+    // What waited for its time and is overtaken by a price that can be used now.
+    QList<AssetQuote> overtaken(const QString& key,qint64 at){
+        QList<AssetQuote> earlier;auto state=deferred.find(key);if(state==deferred.end())return earlier;
+        if(at>state->conflictedThrough)state->conflictedThrough=0;
+        auto& waiting=state->candidates;
+        for(;!waiting.isEmpty()&&waiting.firstKey()<=at;waiting.erase(waiting.begin()))
+            if(waiting.firstKey()<at&&freshQuote(waiting.first()))earlier.append(waiting.first());
+        if(waiting.isEmpty()&&!state->conflictedThrough)deferred.erase(state);
+        return earlier;
+    }
+    // Either of them may be the last price of a finished day, so they are passed on even after a newer reply.
+    void accept(const QString& key,const AssetQuote& quote,QList<AssetQuote>* passedOn){
+        const auto at=quote.evidence.sourceTimeMs;passedOn->append(overtaken(key,at));remember(key,quote);
+        const auto& known=references[key].evidence;
+        if(freshQuote(quote)&&(known.complete||known.sourceTimeMs!=at))passedOn->append(quote);
     }
     void activate(){
         const auto generation=activationGeneration;const auto now=QDateTime::currentMSecsSinceEpoch();
@@ -118,9 +136,6 @@ struct PublicKrwPrices::Private {
             while(!candidates.isEmpty()&&candidates.firstKey()<=now){
                 const auto quote=candidates.first();candidates.erase(candidates.begin());
                 if(quote.evidence.sourceTimeMs<=state->conflictedThrough||!freshQuote(quote))continue;
-                const auto key=(quote.quoteAsset=="KRW"?"KRW-":"BINANCE-")+quote.baseAsset;
-                const auto old=references.constFind(key);
-                if(old!=references.cend()&&quote.evidence.sourceTimeMs<=old->evidence.sourceTimeMs)continue;
                 if(quote.quoteAsset=="KRW")publicQuotes.append(quote);else binanceQuotes.append(quote);
             }
             if(candidates.isEmpty()&&!state->conflictedThrough)state=deferred.erase(state);else ++state;
@@ -128,12 +143,7 @@ struct PublicKrwPrices::Private {
         if(!publicQuotes.isEmpty())q->setPublicQuotes(publicQuotes,{});
         if(generation!=activationGeneration)return; // A delivery may lock/reset the portfolio.
         QList<AssetQuote> delivered;
-        for(const auto& quote:binanceQuotes){
-            if(!binanceWanted.contains(quote.baseAsset))continue;
-            const auto key="BINANCE-"+quote.baseAsset;const auto old=references.constFind(key);
-            if(old!=references.cend()&&quote.evidence.sourceTimeMs<=old->evidence.sourceTimeMs)continue;
-            references[key]=quote;accepted(key,quote.evidence.sourceTimeMs);delivered.append(quote);
-        }
+        for(const auto& quote:binanceQuotes)if(binanceWanted.contains(quote.baseAsset))accept("BINANCE-"+quote.baseAsset,quote,&delivered);
         if(!delivered.isEmpty()){countStreams();emit q->completed(delivered);emit q->changed();}
         if(generation==activationGeneration)scheduleActivation();
     }
@@ -163,8 +173,10 @@ struct PublicKrwPrices::Private {
     }
     void prepare(){
         remaining.clear();int direct=0;
-        auto add=[this](const QString& market){const auto quote=publicCache.value(market);
-            if(freshQuote(quote)){references[market]=quote;updates.append(quote);}else remaining.append(market);};
+        auto add=[this](const QString& market){
+            // A live price spares the request, but an earlier reply can be newer still.
+            const auto live=publicCache.value(market);if(freshQuote(live))remember(market,live);
+            if(const auto quote=references.value(market);freshQuote(live)&&freshQuote(quote))updates.append(quote);else remaining.append(market);};
         for(const auto& market:cycle)if(markets.contains(market)){++direct;add(market);}
         report.catalogueKnown=true;report.unsupported=cycle.size()-direct;
         if(needsBinance()&&markets.contains("KRW-USDT")&&!cycle.contains("KRW-USDT"))add("KRW-USDT");
@@ -175,6 +187,8 @@ struct PublicKrwPrices::Private {
     }
     void finish(PublicPriceFailure failure=PublicPriceFailure::None,int httpStatus=0){
         busy=false;report.failure=failure;report.httpStatus=httpStatus;report.updated=0;
+        // The stream went on during the round, even with a second price of the same instant.
+        for(auto& quote:updates)if(const auto known=references.value("KRW-"+quote.baseAsset);known.evidence.complete&&observedLater(known,quote))quote=known;
         for(const auto& quote:updates)if(cycle.contains("KRW-"+quote.baseAsset))++report.updated;
         countStreams();
         report.failed=failure==PublicPriceFailure::None?0:qMax(0,report.requested-report.updated-report.unsupported-report.unmapped-report.stale);
@@ -270,11 +284,9 @@ struct PublicKrwPrices::Private {
             }
         }
         if(conflict){finish(PublicPriceFailure::Quote);return;}
-        for(auto it=validatedPage.cbegin();it!=validatedPage.cend();++it)
-            if(!references.contains(it.key())||it->evidence.sourceTimeMs>references.value(it.key()).evidence.sourceTimeMs)
-                references[it.key()]=it.value();
         // Retain fresh candidates too: after they age, a failed refresh must not
         // erase the last official reference or renew its source/receipt times.
+        for(auto it=validatedPage.cbegin();it!=validatedPage.cend();++it)remember(it.key(),it.value());
         updates.append(page);report.stale+=stalePage;emit q->completed(page);timer.start(0);
     }
 };
@@ -286,6 +298,7 @@ PublicKrwPrices::PublicKrwPrices(TradingTransport* transport,QObject* parent):QO
 PublicKrwPrices::~PublicKrwPrices(){d_->cancel();}
 void PublicKrwPrices::setPublicMarketCatalog(PublicMarketCatalog* catalog) {
     disconnect(d_->catalogConnection);
+    disconnect(d_->overtakenConnection);
     d_->catalogRevision = 0;
     if (!catalog) return;
     const auto sync = [this, catalog] {
@@ -297,6 +310,13 @@ void PublicKrwPrices::setPublicMarketCatalog(PublicMarketCatalog* catalog) {
         setPublicQuotes(catalog->quotesSince(d_->catalogRevision), {});
     };
     d_->catalogConnection = connect(catalog, &PublicMarketCatalog::changed, this, sync);
+    d_->overtakenConnection = connect(catalog, &PublicMarketCatalog::overtaken, this, [this](const QList<AssetQuote>& quotes) {
+        QList<AssetQuote> relevant;
+        for (const auto& quote : quotes)
+            if (const auto market = "KRW-" + quote.baseAsset; d_->watches(market) && !d_->deferFuture(market, quote))
+                d_->accept(market, quote, &relevant);
+        if (!relevant.isEmpty()) emit completed(relevant);
+    });
     sync();
 }
 void PublicKrwPrices::setPublicQuotes(const QList<AssetQuote>& quotes,const QStringList& markets){
@@ -304,7 +324,7 @@ void PublicKrwPrices::setPublicQuotes(const QList<AssetQuote>& quotes,const QStr
     QList<AssetQuote> relevant;
     for(const auto& quote:quotes){
         const auto market="KRW-"+quote.baseAsset;
-        const auto old=d_->publicCache.constFind(market);if(old!=d_->publicCache.cend()&&quote.evidence.sourceTimeMs<=old->evidence.sourceTimeMs)continue;
+        const auto old=d_->publicCache.constFind(market);if(old!=d_->publicCache.cend()&&!observedLater(quote,*old))continue;
         if(quote.quoteAsset!="KRW"||quote.evidence.scope!="public:upbit:"+market||!quote.evidence.complete||!decimal::positive(quote.price))continue;
         if(d_->deferFuture(market,quote)){
             // A later catalogue notification can make this price usable, including after clear().
@@ -312,10 +332,8 @@ void PublicKrwPrices::setPublicQuotes(const QList<AssetQuote>& quotes,const QStr
             continue;
         }
         d_->publicCache[market]=quote;
-        d_->accepted(market,quote.evidence.sourceTimeMs);
-        if(d_->wanted.contains(market)||(!d_->binanceWanted.isEmpty()&&quote.baseAsset=="USDT")){
-            d_->references[market]=quote;if(d_->freshQuote(quote))relevant.append(quote);
-        }
+        if(d_->watches(market))d_->accept(market,quote,&relevant);
+        else d_->overtaken(market,quote.evidence.sourceTimeMs);
     }
     if(!relevant.isEmpty()){d_->countStreams();emit completed(relevant);emit changed();}
 }
@@ -325,8 +343,7 @@ void PublicKrwPrices::setBinanceStream(PublicQuoteStream* stream){
     connect(stream,&PublicQuoteStream::ticks,this,[this](const QList<PublicTick>& ticks){QList<AssetQuote> updated;
         for(const auto& tick:ticks){const auto& quote=tick.quote;
             if(!d_->binanceWanted.contains(quote.baseAsset)||quote.quoteAsset!="USDT"||quote.evidence.scope!="public:binance:"+tick.market)continue;
-            if(d_->deferFuture("BINANCE-"+quote.baseAsset,quote))continue;
-            d_->references["BINANCE-"+quote.baseAsset]=quote;d_->accepted("BINANCE-"+quote.baseAsset,quote.evidence.sourceTimeMs);if(d_->freshQuote(quote))updated.append(quote);
+            if(!d_->deferFuture("BINANCE-"+quote.baseAsset,quote))d_->accept("BINANCE-"+quote.baseAsset,quote,&updated);
         }
         if(!updated.isEmpty()){d_->countStreams();if(!d_->report.streamPending)d_->message="평가가격 자동 갱신 · 업비트 KRW와 Binance USDT 경유";emit completed(updated);emit changed();}
     });

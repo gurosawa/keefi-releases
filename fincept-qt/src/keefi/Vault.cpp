@@ -83,6 +83,18 @@ bool validUnicode(const QString& text, int* characters = nullptr, int* utf8Bytes
     return true;
 }
 
+bool validAccountAlias(const QString& alias) {
+    if (alias.isEmpty() || alias.size() > 80 || !validUnicode(alias) || trimUnicodeWhiteSpace(alias) != alias)
+        return false;
+    for (auto codepoint : alias.toUcs4()) {
+        const auto category = QChar::category(codepoint);
+        if (category == QChar::Other_Control || category == QChar::Other_Format ||
+            category == QChar::Separator_Line || category == QChar::Separator_Paragraph)
+            return false;
+    }
+    return true;
+}
+
 // Validate without constructing an ordinary QString containing a secret.
 bool validCredentialUtf8(const SecureBuffer& bytes) {
     const auto* p = bytes.data();
@@ -1293,6 +1305,43 @@ bool Vault::removeAccount(const QString& id, QString* error) {
     } catch (const std::exception&) {
         lock();
         return fail(error, QStringLiteral("연결 삭제 처리에 실패하여 금고를 잠갔습니다."));
+    }
+}
+
+bool Vault::renameAccount(const QString& id, const QString& alias, QString* error) {
+    clearError(error);
+    if (!isUnlocked())
+        return fail(error, QStringLiteral("계좌 별칭을 변경하려면 먼저 금고 잠금을 해제해 주세요."));
+    const auto found = std::find_if(d_->entries.cbegin(), d_->entries.cend(),
+                                    [&](const Entry& e) { return e.record.id == id; });
+    if (found == d_->entries.cend())
+        return fail(error, QStringLiteral("연결을 찾을 수 없습니다."));
+    if (AccountModel::isProviderSuspended(found->record.provider) || AccountModel::retiredEnvironment(found->record))
+        return fail(error, QStringLiteral("비활성 계좌는 연결 삭제만 가능합니다."));
+    if (found->record.storageMode != StorageMode::EncryptedVault)
+        return fail(error, QStringLiteral("연결은 암호화 금고에만 저장합니다."));
+    if (!validAccountAlias(alias))
+        return fail(error, QStringLiteral("계좌 별칭은 앞뒤 공백·제어문자 없이 1~80자로 입력해 주세요."));
+    AccountRecord updated = found->record;
+    updated.alias = alias;
+    if (!AccountModel::validate(updated, error))
+        return false;
+    if (found->record.alias == alias)
+        return true;
+    try {
+        auto next = cloneEntries(d_->entries);
+        const auto index = static_cast<std::size_t>(std::distance(d_->entries.cbegin(), found));
+        next[index].record = std::move(updated);
+        if (!d_->persist(next, d_->key, d_->parameters, false, error)) {
+            lock();
+            return false;
+        }
+        d_->entries = std::move(next);
+        emit accountAliasChanged(id, alias);
+        return true;
+    } catch (const std::exception&) {
+        lock();
+        return fail(error, QStringLiteral("계좌 별칭 저장에 실패하여 금고를 잠갔습니다."));
     }
 }
 

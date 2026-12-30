@@ -23,6 +23,8 @@ class InfoButton final : public QToolButton {
   public slots:
     void openInformation();
   signals:
+    // Sent before the dialog is built and measured. Fill in details here.
+    void aboutToOpenInformation();
     void informationOpened();
     void informationClosed();
   protected:

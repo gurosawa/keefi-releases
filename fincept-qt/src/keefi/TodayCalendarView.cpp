@@ -50,7 +50,7 @@ QLabel* label(const QString& text, FontRole role, QWidget* parent, const char* n
     auto* result = new QLabel(text, parent); result->setObjectName(name); result->setTextFormat(Qt::PlainText);
     result->setFont(KeefiFonts::font(role)); result->setMinimumWidth(0); return result;
 }
-void compactInfo(InfoButton* button) { button->setMinimumSize(0, 0); button->setFixedSize(22, 22); }
+
 class CalendarEventLabel final : public QLabel {
   public:
     CalendarEventLabel(const QString& text,QWidget* parent) : QLabel(text,parent) {
@@ -86,7 +86,7 @@ TodayCalendarView::TodayCalendarView(QWidget* parent, Clock clock) : QWidget(par
         });
         heading->addWidget(button);
     }
-    info_ = new InfoButton(this); info_->setObjectName("todayCalendarInfo"); compactInfo(info_); heading->addWidget(info_);
+    info_ = new InfoButton(this); info_->setObjectName("todayCalendarInfo"); heading->addWidget(info_);
     layout->addLayout(heading); layout->addSpacing(6);
     status_ = label({}, FontRole::Caption12, this, "todayCalendarStatus"); status_->setFixedHeight(18);
     setThemeStyle(status_, "QLabel{color:${text3};}"); layout->addWidget(status_);
@@ -224,7 +224,7 @@ void TodayCalendarView::refresh() {
         auto* weight = label(value.importance, FontRole::Caption12, row, "todayCalendarImportance"); weight->setFixedWidth(45);
         setThemeStyle(weight, value.importance == tr("높음") ? "QLabel{color:${accentText};}" : "QLabel{color:${text3};}"); line->addWidget(weight);
         auto* state = label(value.past ? tr("발표됨") : value.earnings ? tr("실적") : tr("예정"), FontRole::Caption12, row, "todayCalendarEventState"); state->setFixedWidth(46); setThemeStyle(state, "QLabel{color:${text3};}"); line->addWidget(state);
-        auto* info = new InfoButton(row); info->setObjectName("todayCalendarEventInfo"); compactInfo(info); info->setInformation(value.title, value.information); line->addWidget(info); rows_->addWidget(row);
+        auto* info = new InfoButton(row); info->setObjectName("todayCalendarEventInfo"); info->setInformation(value.title, value.information); line->addWidget(info); rows_->addWidget(row);
     };
     const auto exactPage = exact.mid(page_ * exactLimit, exactLimit); bool nowShown = false;
     for (const auto& row : exactPage) { if (!row.past && !nowShown) { appendDivider(tr("지금"), true); nowShown = true; } appendRow(row); }

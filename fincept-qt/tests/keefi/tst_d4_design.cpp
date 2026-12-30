@@ -218,7 +218,7 @@ private slots:
   const auto visibleRow=[&](const QString& text){for(auto* label:panel->findChildren<QLabel*>())if(label->isVisibleTo(&window)&&label->text().contains(text))return true;return false;};
   if(boardSource){QVERIFY(visibleRow(QStringLiteral("24시간 거래대금")));QVERIFY2(visibleRow(QStringLiteral("내 보유")),"Synthetic BTC holdings must show the 내 보유 row before lock");}
   QVERIFY(privateText->isVisible());QPointer<QLabel> privateHeading;
-  for(auto* label:dialog->findChildren<QLabel*>())if(label->text()==QStringLiteral("내 연동"))privateHeading=label;
+  for(auto* label:dialog->findChildren<QLabel*>())if(label->text()==QStringLiteral("내 계좌"))privateHeading=label;
   QVERIFY(privateHeading&&privateHeading->isVisible());
   const auto publicData=card->data();const auto publicValue=card->findChild<QLabel*>("metricValue")->text();
   QVERIFY(!publicData.value.isEmpty());QVERIFY(publicData.sourceKey.startsWith(boardSource?"coin:coingecko:":"coin:upbit:"));

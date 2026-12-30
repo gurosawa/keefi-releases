@@ -52,10 +52,12 @@ class Socket final:public PublicTickerSocket {
 class CatalogWire final:public TradingTransport {
   public:
     QString tether="1400";
+    bool failQuotes=false;
     void abort()override{}
     void send(quint64 token,const RequestSpec& request)override{
         HttpResult response;response.status=200;
         if(request.operation==Operation::Markets)response.body=R"([{"market":"KRW-BTC","korean_name":"합성 비트코인","english_name":"Fixture BTC"},{"market":"KRW-ETH","korean_name":"합성 이더리움","english_name":"Fixture ETH"},{"market":"KRW-USDT","korean_name":"합성 테더","english_name":"Fixture USDT"}])";
+        else if(failQuotes)response.status=500;
         else {QJsonArray rows;const auto now=QDateTime::currentMSecsSinceEpoch();for(const auto& market:QUrlQuery(request.url).queryItemValue("markets").split(','))
             rows.append(QJsonObject{{"market",market},{"trade_price",market=="KRW-USDT"?tether:market=="KRW-BTC"?QString("141400000"):QString("3000000")},{"prev_closing_price","140000000"},{"signed_change_rate","0.01"},{"timestamp",QString::number(now)}});
             response.body=QJsonDocument(rows).toJson();}
@@ -78,6 +80,15 @@ QByteArray bankFx(qint64 now){
     const auto at=QDateTime::fromMSecsSinceEpoch(now-60000,QTimeZone("Asia/Seoul")).toString("yyyy-MM-dd'T'HH:mm:ss")+"+09:00";
     return QJsonDocument(QJsonObject{{"isSuccess",true},{"result",QJsonObject{{"categoryType","exchange"},{"reutersCode","FX_USDKRW"},{"closePrice","1,400.00"},
         {"fluctuations","1.40"},{"fluctuationsRatio","0.10"},{"marketStatus","OPEN"},{"localTradedAt",at},{"stockExchangeType",QJsonObject{{"nameKor","하나은행"},{"delayTime",0}}}}}}).toJson();
+}
+// One observation of the US Treasury daily feed, and the Japan MOF current-month table.
+QByteArray treasuryFeed(const QDate& day,const QByteArray& percent){
+    return "<?xml version=\"1.0\"?><feed xmlns=\"http://www.w3.org/2005/Atom\" xmlns:d=\"http://schemas.microsoft.com/ado/2007/08/dataservices\" xmlns:m=\"http://schemas.microsoft.com/ado/2007/08/dataservices/metadata\">"
+        "<entry><content type=\"application/xml\"><m:properties><d:NEW_DATE>"+day.toString(Qt::ISODate).toLatin1()+"T00:00:00</d:NEW_DATE><d:BC_10YEAR>"+percent+"</d:BC_10YEAR></m:properties></content></entry></feed>";
+}
+QByteArray japanTable(const QDate& day,const QByteArray& percent){
+    return "Interest Rate,,,,,,,,,,,,,,,(Unit : %)\r\nDate,1Y,2Y,3Y,4Y,5Y,6Y,7Y,8Y,9Y,10Y,15Y,20Y,25Y,30Y,40Y\r\n"
+        +day.toString("yyyy/M/d").toLatin1()+",1.6,1.8,1.9,2.1,2.2,2.3,2.4,2.6,2.7,"+percent+",3.3,3.6,4.0,3.9,3.9\r\n";
 }
 const char* const TodayRows[]{"gap","tether","treasury","jgb","spread","spx","ndx","kospi","nikkei","hsi","ftse",
     "usdkrw","jpykrw","cnykrw","usdjpy","dxy","audjpy","gold","silver","wti"};
@@ -344,6 +355,8 @@ class TodayPremiumWindowTest:public QObject {
             auto* newer=btcNewer?gap:tether;auto* older=btcNewer?tether:gap;
             QVERIFY2(freshNumeric(newer),qPrintable(detail));QVERIFY(!freshNumeric(older));
             QCOMPARE(older->data().value,QStringLiteral("—"));QCOMPARE(older->data().changeText,QStringLiteral("확인 필요"));
+            const auto mismatch=QStringLiteral("원·달러 고시 시각 확인 필요");
+            QVERIFY(older->toolTip().contains(mismatch));QVERIFY(!newer->toolTip().contains(mismatch));
             // Cancel the older model's outstanding read, then use its normal
             // minute refresh to receive the same posting as the newer model.
             if(btcNewer){
@@ -360,8 +373,69 @@ class TodayPremiumWindowTest:public QObject {
             QCoreApplication::processEvents();
             QCOMPARE(premium.snapshot().fx.postedAtMs,latest);QCOMPARE(world.snapshot().quote(WorldMarketItem::UsdKrw).tradedAtMs,latest);
             QTRY_VERIFY(freshNumeric(gap)&&freshNumeric(tether));
+            QVERIFY(!older->toolTip().contains(mismatch));
         }
         premium.setActive(false);world.setActive(false);KeefiTheme::instance()->setSettings(nullptr);QVERIFY(!vault.exists());
+    }
+    // A row built from two sources says which one is missing, and a value that stays
+    // after a failed re-read says so too.
+    void tetherAndRateSpreadNameTheSourceThatFailed(){
+        QTemporaryDir dir;QVERIFY(dir.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,dir.filePath("settings"));
+        QSettings profile(dir.filePath("synthetic-failures.ini"),QSettings::IniFormat);
+        Vault vault(dir.filePath("not-created-vault"));AccountModel accounts(&vault);
+        PortfolioController::Factories factories;factories.prices=[]{return static_cast<TradingTransport*>(nullptr);};
+        PortfolioController portfolio(vault,nullptr,factories);
+        CatalogWire catalogWire;catalogWire.failQuotes=true;PublicMarketCatalog catalog(&catalogWire);
+        Wire selectedMetrics,metadata,up,bn,fxWire,worldQuotes,worldEcb,worldMof,treasury;MarketMetrics metrics(&selectedMetrics);
+        PublicQuoteStream upStream(PublicQuoteStream::Provider::Upbit,std::make_unique<Socket>()),bnStream(PublicQuoteStream::Provider::Binance,std::make_unique<Socket>());
+        // The window reads the Treasury value with the real clock, so its receipt must not be ahead of it.
+        const auto started=QDateTime::currentMSecsSinceEpoch();qint64 now=started,treasuryNow=started-120000;
+        TodayBtcPremium premium(&up,&bn,&fxWire,nullptr,[&]{return now;});
+        WorldMarkets world(&worldQuotes,&worldEcb,&worldMof,nullptr,[&]{return now;});
+        MarketOverview overview(&treasury,[&]{return treasuryNow;});
+        LocalWindow window(vault,accounts);window.setChartSettings(&profile);window.setPortfolioController(&portfolio);window.setSecurityStatus(true);
+        window.setChartInstrumentTransport(&metadata);window.setPublicMarketCatalog(&catalog,false);
+        window.setMarketMetrics(&metrics,nullptr,&upStream,&bnStream);window.setMarketOverview(&overview);
+        window.setTodayBtcPremium(&premium);window.setWorldMarkets(&world);
+        window.resize(1440,900);window.show();overview.setEnabled(true);
+        QTRY_VERIFY(!worldMof.sent.isEmpty()&&!worldQuotes.sent.isEmpty()&&!treasury.sent.isEmpty());
+        auto* spread=window.findChild<TodayLedgerRow*>("todayMetric_spread");auto* tether=window.findChild<TodayLedgerRow*>("todayMetric_tether");
+        QVERIFY(spread&&tether);const auto us=QStringLiteral("미국 10년물: "),japan=QStringLiteral("일본 10년물"),again=QStringLiteral("최근 재확인 실패");
+        QCOMPARE(spread->data().changeText,QStringLiteral("받는 중"));QVERIFY(spread->data().failureText.isEmpty());
+        // Japan fails while the US table is still on its way.
+        worldMof.answer("",503);
+        QCOMPARE(spread->data().value,QStringLiteral("—"));QCOMPARE(spread->data().changeText,QStringLiteral("확인 필요"));
+        QVERIFY2(spread->toolTip().contains(japan)&&!spread->toolTip().contains(us),qPrintable(spread->toolTip()));
+        treasury.answer("",503);
+        QVERIFY2(spread->toolTip().contains(us)&&spread->toolTip().contains(japan),qPrintable(spread->toolTip()));
+        // Both answer. The spread appears and no longer mentions a failure.
+        now+=WorldMarkets::MinimumRetryMs;world.refresh();
+        worldMof.answer(japanTable(QDateTime::fromMSecsSinceEpoch(now,QTimeZone("Asia/Tokyo")).date(),"2.855"));
+        treasuryNow+=60000;overview.refresh();
+        treasury.answer(treasuryFeed(QDateTime::fromMSecsSinceEpoch(treasuryNow,QTimeZone("America/New_York")).date(),"4.90"));
+        QTRY_COMPARE(spread->data().value,QString("2.045"));QVERIFY2(spread->data().failureText.isEmpty(),qPrintable(spread->data().failureText));
+        // The next daily read of the Japanese table fails: the value stays, with the reason.
+        now+=WorldMarkets::DailyRefreshMs;world.refresh();const auto reads=worldMof.sent.size();worldMof.answer("",503);
+        QCOMPARE(worldMof.sent.size(),reads);QCOMPARE(spread->data().value,QString("2.045"));
+        QVERIFY2(spread->toolTip().contains(again)&&spread->toolTip().contains(japan),qPrintable(spread->toolTip()));
+        // Upbit lists USDT but its price request fails.
+        catalog.refresh();QTRY_VERIFY(catalog.marketListAvailable()&&!catalog.busy());
+        QTRY_COMPARE(tether->data().changeText,QStringLiteral("확인 필요"));
+        const auto noPrice=QStringLiteral("업비트 USDT 원화 시세를 받지 못했어요");
+        QVERIFY2(tether->toolTip().contains(noPrice),qPrintable(tether->toolTip()));
+        catalogWire.failQuotes=false;
+        QTRY_VERIFY_WITH_TIMEOUT((catalog.refresh(),catalog.rowForMarket("KRW-USDT").priced),20000);
+        // The first 원/달러 posting completes the premium; a failed re-read keeps it.
+        world.setActive(false);world.setActive(true);QCOMPARE(worldQuotes.sent.last().url,WorldMarkets::request(WorldMarketItem::UsdKrw).url);
+        worldQuotes.answer(bankFx(started));QTRY_COMPARE(tether->data().value,QString("0.00"));
+        QVERIFY2(tether->data().failureText.isEmpty(),qPrintable(tether->data().failureText));
+        world.setActive(false);now+=WorldMarkets::RefreshMs;world.setActive(true);
+        QCOMPARE(worldQuotes.sent.last().url,WorldMarkets::request(WorldMarketItem::UsdKrw).url);worldQuotes.answer("",503);
+        QCOMPARE(tether->data().value,QString("0.00"));
+        QVERIFY2(tether->toolTip().contains(again)&&tether->toolTip().contains(QStringLiteral("원/달러")),qPrintable(tether->toolTip()));
+        premium.setActive(false);world.setActive(false);overview.setEnabled(false);KeefiTheme::instance()->setSettings(nullptr);QVERIFY(!vault.exists());
     }
     // Opt-in: KEEFI_TODAY_LIVE_DIR=<dir> renders Today from the real public sources
     // (Upbit, Binance, ECB, US Treasury, Naver Securities, Japan MOF) with an empty,

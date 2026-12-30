@@ -461,7 +461,13 @@ bool unpack(const QByteArray& plain,QHash<QString,Series>* out,int* dropped){
     *out=std::move(result);if(dropped)*dropped=skipped;return true;
 }
 struct Job {
-    std::function<void()> work,done;std::atomic_bool cancelled=false;QThread* thread=nullptr;bool handled=false,finishWhenCancelled=false;quint64 generation=0;
+    std::function<void()> work, done;
+    std::atomic_bool cancelled = false;
+    // The worker's deferred deletion can run before the owner's queued
+    // completion. The job and its result have their own shared lifetime.
+    QPointer<QThread> thread;
+    bool handled = false, finishWhenCancelled = false;
+    quint64 generation = 0;
 };
 struct ReadState { QString path,error;QByteArray bytes,notice;bool present=true;ReadResult result=ReadResult::Unsafe; };
 struct ParseState { QByteArray plain;QHash<QString,Series> rows;int dropped=0;bool ok=false;~ParseState(){wipe(plain);} };
@@ -481,7 +487,8 @@ struct PriceArchive::Private {
     FlushCallback flushCallback;quint64 flushGeneration=0,flushFailureSerial=0;
     bool quitting=false,quitFinished=false,quitDataFinished=false,quitSaved=false;
     QDeadlineTimer quitDeadline;FlushCallback quitCallback;QString quitError,previousExit;
-    std::shared_ptr<ExitNotice> exitNotice;QThread* noticeThread=nullptr;
+    std::shared_ptr<ExitNotice> exitNotice;
+    QPointer<QThread> noticeThread;
     std::function<void()> beforeCommitForTest,afterSnapshotForTest,prepareWorkerForTest,verifyWorkerForTest;
     void abandonJob(){
         auto j=std::exchange(job,{});if(!j)return;
@@ -579,13 +586,18 @@ struct PriceArchive::Private {
             // owner event loop finally deletes QThread's stored callable/future.
             auto run=std::move(work);if((!j->cancelled||j->finishWhenCancelled)&&run)run();
         });
-        QObject::connect(j->thread,&QThread::finished,j->thread,&QObject::deleteLater);
-        QObject::connect(j->thread,&QThread::finished,q,[this,j]{complete(j);});j->thread->start();
+        QObject::connect(j->thread, &QThread::finished, q, [this, j] { complete(j); });
+        QObject::connect(j->thread, &QThread::finished, j->thread, &QObject::deleteLater);
+        j->thread->start();
         publishStatus();
     }
     void complete(const std::shared_ptr<Job>& j){
         if(j->handled)return;j->handled=true;
-        if(j->thread){j->thread->wait();j->thread->deleteLater();j->thread=nullptr;}
+        if (auto* worker = j->thread.data()) {
+            worker->wait();
+            worker->deleteLater();
+            j->thread.clear();
+        }
         if(job==j)job.reset();
         // Clearing the callbacks breaks the job's reference cycle once its result is used.
         auto done=std::move(j->done);j->done=nullptr;j->work=nullptr;if(done)done();

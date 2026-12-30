@@ -1,4 +1,6 @@
 #include "keefi/ChartGridView.h"
+#include "keefi/PlainToolTip.h"
+#include "keefi/UsabilityPresentation.h"
 #include "keefi/CompactControls.h"
 #include "keefi/KeefiTheme.h"
 #include "keefi/KeefiFonts.h"
@@ -344,7 +346,8 @@ void ChartGridView::refresh(){
             data.delayed?tr("이전 완료 봉 · 지연"):data.loading?tr("완료 봉 갱신 중"):
             data.series.available?tr("공개 현물 · 완료 봉 · REST 갱신"):data.status.isEmpty()?tr("공개 봉 원천 대기"):data.status;
         panel.status->setText(state+(active?QString{}:tr(" · 기본 지표만")));
-        canvas->setAccessibleDescription(panel.select->text()+" · "+panel.period->currentText()+" · "+panel.status->text());panel.status->setToolTip(data.series.sourceUrl);
+        canvas->setAccessibleDescription(panel.select->text()+" · "+panel.period->currentText()+" · "+panel.status->text());
+        panel.status->setToolTip(plainToolTip(usabilitySourceTime(usabilityProviderName(data.series.sourceUrl),data.series.sourceTimeMs)));
     }
     syncActiveGeometry();QTimer::singleShot(0,this,&ChartGridView::syncActiveGeometry);
 }

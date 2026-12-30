@@ -1,4 +1,5 @@
 #include "keefi/RecordTransfer.h"
+#include "keefi/PrivateRecordFile.h"
 #include "keefi/IdentityCompatibility.h"
 #include "keefi/LegacyStorageCodecPrivate.h"
 #include "keefi/Vault.h"
@@ -333,6 +334,15 @@ bool derive(const SecureBuffer& password,const unsigned char* salt,quint32 ops,q
     if(crypto_pwhash(next.data(),next.size(),reinterpret_cast<const char*>(password.data()),password.size(),salt,ops,std::size_t(mem),crypto_pwhash_ALG_ARGON2ID13))return fail(error,"이동 암호 키 유도에 실패했습니다.");*key=std::move(next);return true;
 }
 } // namespace
+
+bool storage_detail::readPrivateRecord(const QString& path, QByteArray* bytes, QString* error) {
+    return readCipher(path, bytes, error, true);
+}
+bool storage_detail::writePrivateRecord(const QString& path, const QByteArray& bytes,
+                                         const QByteArray& previousDigest,
+                                         const std::function<bool()>& stillOpen, QString* error) {
+    return atomicCipher(path, bytes, previousDigest, previousDigest.isEmpty(), error, {}, stillOpen);
+}
 
 struct RecordTransfer::Private {
     RecordTransfer* owner;Vault& vault;QString path,origin;SecureBuffer key,plain;QByteArray digest;std::unique_ptr<QLockFile> fileLock;quint64 generation=0;bool legacy=false;

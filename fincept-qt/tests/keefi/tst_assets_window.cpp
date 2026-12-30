@@ -259,8 +259,19 @@ private slots:
         PublicPrices unused;AssetsWindow window(vault,nullptr,&unused,portfolio.historyLedger());window.setCurrentPortfolio(&portfolio);window.openRecords();
         auto* summary=window.findChild<QLabel*>("assetsSummary");QTRY_VERIFY_WITH_TIMEOUT(summary->text().contains("2,800"),2500);
         QTRY_VERIFY_WITH_TIMEOUT(!portfolio.pricingBusy(),1500);QCOMPARE(prices->calls,2);
-        prices->price="1500";window.findChild<QPushButton*>("refreshAssetPrices")->click();
+        // The button names the work in progress and offers the next read once it ends.
+        auto* refresh=window.findChild<QPushButton*>("refreshAssetPrices");const auto idle=QStringLiteral("원화 평가가격 갱신");
+        QCOMPARE(refresh->text(),idle);QVERIFY(refresh->isEnabled());int busySeen=0;QStringList mismatches;
+        connect(&portfolio,&PortfolioController::changed,&window,[&]{
+            const bool busy=portfolio.pricingBusy();busySeen+=busy;
+            if(refresh->property("busy").toBool()!=busy||refresh->isEnabled()==busy||refresh->text()!=(busy?QStringLiteral("가격 조회 중…"):idle))
+                mismatches<<QString("busy=%1 enabled=%2 text=%3").arg(busy).arg(refresh->isEnabled()).arg(refresh->text());
+        });
+        prices->price="1500";refresh->click();
         QTRY_VERIFY_WITH_TIMEOUT(summary->text().contains("3,000"),2500);QCOMPARE(prices->calls,3);QCOMPARE(unused.calls,0);
+        QTRY_VERIFY_WITH_TIMEOUT(!portfolio.pricingBusy(),1500);
+        QVERIFY2(mismatches.isEmpty(),qPrintable(mismatches.join('\n')));QVERIFY(busySeen>0);
+        QCOMPARE(refresh->text(),idle);QVERIFY(refresh->isEnabled()&&!refresh->property("busy").toBool());
         QCOMPARE(portfolio.quotes().first().price,QString("1500"));vault.lock();
     }
     void closingAnUnlockedRecordsWindowDoesNotInvalidateTheVault(){

@@ -14,6 +14,8 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QProcess>
+#include <QPointer>
+#include <QThread>
 #include <QProcessEnvironment>
 #include <QSignalSpy>
 #include <QSemaphore>
@@ -109,6 +111,58 @@ QString exitReason(const QString& path,Vault& vault){
 class PriceArchiveTests final:public QObject {
     Q_OBJECT
   private slots:
+    void workerDeletionCanPrecedeTheOwnerCompletion_data() {
+        QTest::addColumn<bool>("verification");
+        QTest::newRow("prepare") << false;
+        QTest::newRow("verify") << true;
+    }
+    void workerDeletionCanPrecedeTheOwnerCompletion() {
+        QFETCH(bool, verification);
+        QTemporaryDir dir;
+        Vault vault(dir.filePath("vault.bin"));
+        QVERIFY(keyedVault(vault, dir));
+        const auto path = dir.filePath("prices.keefi");
+        int completions = 0;
+        bool saved = false;
+        PriceArchive archive(&vault, path);
+        QVERIFY(archive.open(true));
+        QVERIFY(archive.record(series({Now - Hour})).accepted);
+        QSignalSpy written(&archive, &PriceArchive::written);
+        WorkerGate gate;
+        auto current = std::make_shared<std::atomic<QThread*>>(nullptr);
+        const auto capture = [current, stall = gate.hook()] {
+            current->store(QThread::currentThread());
+            stall();
+        };
+        if (verification)
+            archive.setVerifyWorkerForTest(capture);
+        else
+            archive.setPrepareWorkerForTest(capture);
+        archive.flushAsync([&](bool ok, const QString&) {
+            saved = ok;
+            ++completions;
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(gate.state->entered.available() > 0, 2000);
+        QPointer<QThread> worker(current->load());
+        QVERIFY(worker);
+        gate.open();
+        QVERIFY(worker->wait(3000));
+        // Deliver only the worker's queued deletion. The owner's completion
+        // still has to run exactly once, even after the QThread is gone.
+        QCoreApplication::sendPostedEvents(worker.data(), QEvent::MetaCall);
+        if (worker) QCoreApplication::sendPostedEvents(worker.data(), QEvent::DeferredDelete);
+        QVERIFY(!worker);
+        QCOMPARE(completions, 0);
+        QTRY_COMPARE_WITH_TIMEOUT(completions, 1, 3500);
+        QVERIFY(saved);
+        QCOMPARE(written.size(), 1);
+        QVERIFY(written.front().front().toBool());
+        archive.lock();
+        PriceArchive reopened(&vault, path);
+        QVERIFY(reopened.open(false));
+        QCOMPARE(reopened.storedCount("coin:upbit:KRW-BTC", Hour), 1);
+        QCOMPARE(completions, 1);
+    }
     void quitDeadlineBoundsTheWholeSyntheticProcess(){
         const auto childMode=qEnvironmentVariable("KEEFI_PRICE_QUIT_CHILD");
         if(!childMode.isEmpty()){

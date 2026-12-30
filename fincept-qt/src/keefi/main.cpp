@@ -3,6 +3,7 @@
 #include "keefi/UpdateInstall.h"
 #include "keefi/KeefiFonts.h"
 #include "keefi/AccountModel.h"
+#include "keefi/ReportPage.h"
 #include "keefi/LocalWindow.h"
 #include "keefi/PortfolioController.h"
 #include "keefi/PublicMarketCatalog.h"
@@ -377,6 +378,8 @@ int main(int argc, char* argv[]) {
     window.setRapidMoveMonitor(&rapidMoves);
     window.setPortfolioController(&portfolio);
     if(!smoke){
+        if (auto* reports=window.findChild<keefi::report::ReportPage*>("reportPage"))
+            reports->enableAutomaticRefresh();
         portfolio.setBinanceBalancePilot(true);
         markets.setStream(&upbitPrices);portfolio.setBinancePriceStream(&binancePrices);
         portfolio.setPublicMarketCatalog(&markets);

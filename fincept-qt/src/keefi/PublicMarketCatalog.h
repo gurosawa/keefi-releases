@@ -57,6 +57,9 @@ class PublicMarketCatalog final : public QObject {
 
   signals:
     void changed();
+    // Prices of the stream that a reply has overtaken. They change no row, but a day that ended in between may have
+    // closed with one of them.
+    void overtaken(const QList<keefi::AssetQuote>& quotes);
 
   private:
     struct Private;

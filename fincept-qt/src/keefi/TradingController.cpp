@@ -566,7 +566,9 @@ struct TradingController::Private {
                     if(completed.operation==Operation::OpenOrders)openComplete=false;
                     change(operationName(completed.operation)+" 실패 — "+result.message);return;
                 }
-                finishExactReads();schedule();return;
+                finishExactReads();
+                if(assetsOnly)change(operationName(completed.operation)+" 조회 실패 — "+result.message);
+                schedule();return;
             }
             if(completed.operation==Operation::AccountConfig){
                 if(result.scope.isEmpty()||(!accountScope.isEmpty()&&accountScope!=result.scope)){
@@ -616,7 +618,11 @@ struct TradingController::Private {
                 snapshot.balances.erase(std::remove_if(snapshot.balances.begin(),snapshot.balances.end(),[&](const auto&b){return b.section==section;}),snapshot.balances.end());
                 snapshot.balances.append(result.balances);
                 if(isBithumb())permission="자산·주문 이력 조회 인증 확인";
-                if(op==Operation::Account){accountAt=clock.elapsed();verified("authenticated_account_read");}
+                if(op==Operation::Account){
+                    accountAt=clock.elapsed();verified("authenticated_account_read");
+                    // The funding wallet is always read after this one. A new half never counts beside an older other half.
+                    observedAt.remove(Operation::FundingBalance);
+                }
             }
             if(op==Operation::Quote){quoteAt=clock.elapsed();snapshot.quoteReceivedAtMs=QDateTime::currentMSecsSinceEpoch();}
             if(op==Operation::Rules)rulesAt=clock.elapsed();
@@ -758,7 +764,7 @@ bool TradingController::selectAccount(const QString& id) {
     stop();
     for (const auto& account : d_->vault.accounts()) if (account.id == id) { d_->account = account; break; }
     if (AccountModel::retiredEnvironment(d_->account)) {
-        d_->change("지원이 끝난 모의·테스트넷 연결입니다. 계좌·연결에서 삭제하세요."); return false;
+        d_->change("지원이 끝난 모의·테스트넷 연결입니다. 내 계좌에서 삭제하세요."); return false;
     }
     if (d_->account.market != "spot" || !QStringList{"upbit", "binance", "okx", "bithumb"}.contains(d_->account.provider)) {
         d_->change("이 화면은 Upbit·Binance·OKX·빗썸 현물 연결을 지원합니다."); return false;
@@ -1005,9 +1011,10 @@ bool TradingController::assetReadComplete() const {
         (!d_->isOkx() || d_->observedAt.contains(Operation::FundingBalance));
 }
 AssetCapture TradingController::assetCapture() const {
-    if(busy()||!accountCredentialsAvailable(d_->vault,d_->account.id)||d_->accountAt<0||!d_->observedAt.contains(Operation::Account))return {};
-    const bool complete=d_->accountAt>=0&&(!d_->isOkx()||d_->observedAt.contains(Operation::FundingBalance));
+    // One wallet of an OKX account alone is no balance, and the other one known from before belongs to another moment.
+    if(!assetReadComplete())return {};
     return captureExchangeAssets(d_->account,d_->accountScope.isEmpty()?d_->fingerprint:d_->accountScope,d_->snapshot,
-        d_->receivedWall.value(Operation::Account),d_->receivedWall.value(Operation::History),complete,!hasUnknown(),coverage(),d_->closed);
+        d_->receivedWall.value(Operation::Account),d_->receivedWall.value(Operation::History),true,!hasUnknown(),coverage(),d_->closed,
+        d_->receivedWall.value(Operation::FundingBalance));
 }
 }

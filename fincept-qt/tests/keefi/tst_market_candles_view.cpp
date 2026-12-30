@@ -979,9 +979,9 @@ void MarketCandlesViewTest::indicatorNamesDistinguishAppliedVisibilityAndReadine
         auto* bb = row("bb");
         auto* rsi = row("rsi");
         QVERIFY(volume && bb && rsi);
-        QCOMPARE(volume->text(5), QStringLiteral("Ready"));
-        QCOMPARE(bb->text(5), QStringLiteral("Needs data"));
-        QCOMPARE(rsi->text(5), QStringLiteral("Not calculated"));
+        QCOMPARE(volume->text(5), QStringLiteral("준비됨"));
+        QCOMPARE(bb->text(5), QStringLiteral("자료 대기"));
+        QCOMPARE(rsi->text(5), QStringLiteral("계산 안 함"));
         QCOMPARE(volume->foreground(0).color(), themeColors().text);
         QCOMPARE(volume->font(0), KeefiFonts::font(FontRole::BodyStrong15));
         QCOMPARE(bb->foreground(0).color(), themeColors().text);
@@ -1031,7 +1031,7 @@ void MarketCandlesViewTest::indicatorNamesDistinguishAppliedVisibilityAndReadine
         QCOMPARE(volume->font(0), KeefiFonts::font(FontRole::BodyStrong15));
         auto* help = tree->findChild<QPushButton*>("chartStudyInfo_bb");
         QVERIFY(help);
-        QCOMPARE(help->accessibleName(), QStringLiteral("Bollinger Bands Information"));
+        QCOMPARE(help->accessibleName(), QStringLiteral("Bollinger Bands 정보 보기"));
         checked = true;
     });
     auto* picker = view.findChild<QPushButton*>("chartStudyPicker");
@@ -1137,7 +1137,7 @@ void MarketCandlesViewTest::formingUpdatesDoNotRelayoutUnchangedIndicatorControl
     // New quote pixels must not invalidate a structurally unchanged legend.
     QCOMPARE(observer.requests,0);
     f.preferences.setVisible("cloud",false);QVERIFY(icon(eye)!=shownIcon);
-    QCOMPARE(eye->accessibleName(),QStringLiteral("Trend Cloud Hidden; show on chart"));
+    QCOMPARE(eye->accessibleName(),QStringLiteral("Trend Cloud 숨김 · 차트에 표시하기"));
     f.preferences.setVisible("cloud",true);QCOMPARE(icon(eye),shownIcon);
     KeefiTheme::instance()->setMode(ThemeMode::Dark);QVERIFY(icon(eye)!=shownIcon);QVERIFY(icon(off)!=offIcon);
     KeefiTheme::instance()->setMode(ThemeMode::Light);QCOMPARE(icon(eye),shownIcon);QCOMPARE(icon(off),offIcon);
@@ -1851,7 +1851,8 @@ void MarketCandlesViewTest::lateDrawingAnchorsStayVisibleAfterTimeframeChange(){
     QCOMPARE(drawings.publicState(),saved);
 }
 void MarketCandlesViewTest::observedOiHistoryKeepsAdjacentEndsQuantityValueAndMissingSourceClock(){
-    qint64 now=QDateTime::currentMSecsSinceEpoch()-5000;
+    // The next history is due every five minutes. The six steps below must not reach across that moment.
+    constexpr qint64 due=300000,steps=6*500;qint64 now=QDateTime::currentMSecsSinceEpoch()-5000;now-=qMax<qint64>(0,now%due+steps+1-due);
     class Http final:public TradingTransport{public:QList<RequestSpec> requests;QList<quint64> tokens;void abort()override{}
         void send(quint64 token,const RequestSpec& request)override{QVERIFY(CoinFlowSource::isRequest(request));QVERIFY(!request.authenticated);requests.append(request);tokens.append(token);}} http;
     CoinFlowSource source(&http,{},{},nullptr,[&]{return now;});
@@ -2058,7 +2059,7 @@ void MarketCandlesViewTest::rawTradeBurstCoalescesOnlyTheChartPresentationAndCan
     now=(now/60000+1)*60000;source.pump();
     const auto expected=coinFlowStudies(source.snapshot(),QDateTime::currentMSecsSinceEpoch());
     QVERIFY(expected.cvd.state.available);QCOMPARE(expected.cvd.points.last().signedBaseQuantity,QString("100"));
-    QTRY_VERIFY_WITH_TIMEOUT(presentation.count()>0,1000);QVERIFY(presentation.count()<=3);
+    QTRY_VERIFY_WITH_TIMEOUT(presentation.count()>0,2500);QVERIFY(presentation.count()<=3); // One calculation a second.
     QTRY_VERIFY_WITH_TIMEOUT(!view.coinFlowStudies().cvd.points.isEmpty(),2500);
     QCOMPARE(view.coinFlowStudies().cvd.points.last().signedBaseQuantity,QString("100"));
     // New trades in the same chart keep the shown result until the next calculation replaces it.

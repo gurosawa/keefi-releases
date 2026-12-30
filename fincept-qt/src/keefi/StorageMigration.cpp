@@ -39,7 +39,7 @@ qsizetype maximum(Kind kind){
     case Kind::Assets:return AssetsLedger::MaxFileBytes;
     case Kind::Swap:return SwapJournal::MaxFileBytes;
     case Kind::Price:return PriceArchive::MaxFileBytes;
-    case Kind::Imported:case Kind::Package:return RecordTransfer::MaxFileBytes;
+    case Kind::Imported:case Kind::Package:case Kind::Report:return RecordTransfer::MaxFileBytes;
     }return 0;
 }
 bool equal(const SecureBuffer& a,const SecureBuffer& b){
@@ -316,6 +316,10 @@ bool StorageMigration::convertStagedCopy(const QString& stageDirectory,const QSt
             if(replacement.isEmpty()){
                 if(storage_detail::legacyStorageName(name))
                     return fail(error,QStringLiteral("자동 전환을 지원하지 않는 옛 저장 파일이 있어 원본을 보존했습니다."));
+                // Reports exist only in the current format, so one beside legacy
+                // files belongs to another vault and could never be opened.
+                if(name==storage_detail::currentFileName(Kind::Report))
+                    return fail(error,QStringLiteral("다른 금고의 리포트가 섞여 있어 전환하지 않고 원본을 보존했습니다."));
                 continue;
             }
             if(stage.stores.size()>=1024||!stage.absent(replacement,error))
